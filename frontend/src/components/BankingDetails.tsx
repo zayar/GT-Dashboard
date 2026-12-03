@@ -331,7 +331,7 @@ const BankingDetails: React.FC = () => {
         </IconButton>
         <Box>
           <Typography variant="h5" sx={{ color: 'var(--text-primary)' }}>Payment Report</Typography>
-          <Typography variant="body2" sx={{ mt: 0.2, color: 'var(--text-secondary)' }}>Realtime payments received, grouped by payment method</Typography>
+          <Typography variant="body2" sx={{ mt: 0.2, color: 'var(--text-secondary)' }}>Payments by method, including PASS wallet redemptions</Typography>
         </Box>
       </Box>
 

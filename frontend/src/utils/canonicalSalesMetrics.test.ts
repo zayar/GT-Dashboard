@@ -83,7 +83,10 @@ describe('canonical sales metrics', () => {
   it('keeps sales at invoice grain and payments at payment grain', () => {
     const result = summarizeCanonicalSalesMetrics(
       [sale('SO-1', 100000), sale('SO-1', 100000), sale('SO-2', 50000)],
-      [payment('SO-1', 60000), payment('SO-1', 40000), payment('SO-2', 25000)],
+      [
+        payment('SO-1', 60000), payment('SO-1', 40000), payment('SO-2', 25000),
+        { ...payment('SO-2', 10000), PaymentMethod: 'PASS' },
+      ],
       [
         outstanding('SO-2', 25000, 'PARTIAL_PAID'),
         outstanding('SO-3', 10000, 'UNPAID'),

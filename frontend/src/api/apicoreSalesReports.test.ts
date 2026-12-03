@@ -356,6 +356,48 @@ describe('APICORE sales and payment reports', () => {
     ]);
   });
 
+  it('reports PASS redemptions on their payment date, including the PASS portion of a split invoice', () => {
+    const pass = {
+      ...order.payments[0],
+      id: 'pass-1',
+      payment_method: ' pass ',
+      payment_date: '2026-07-23T17:30:00.000Z', // Midnight on July 24 in Myanmar.
+      is_increasement: true,
+    };
+    const passOrder = {
+      ...order,
+      order_id: 'SO-WALLET',
+      created_at: '2026-07-22T03:00:00.000Z',
+      payment_method: 'PASS',
+      payments: [pass, pass],
+    };
+    const splitOrder = {
+      ...order,
+      order_id: 'SO-SPLIT',
+      payments: [
+        { ...pass, id: 'split-pass' },
+        order.payments[1],
+        { ...pass, id: 'next-day', payment_date: '2026-07-24T17:30:00.000Z' },
+        { ...pass, id: 'zero', payment_amount: '0' },
+        { ...pass, id: 'adjustment', is_increasement: false },
+      ],
+    };
+    const rows = mapPaymentReportRecords([
+      passOrder, splitOrder,
+      { ...passOrder, order_id: 'SO-CANCEL', status: 'CANCEL' },
+      { ...passOrder, order_id: 'SO-NO-PAYMENT', payments: [] },
+    ], new Date(2026, 6, 24), new Date(2026, 6, 24, 23, 59, 59, 999));
+
+    expect(rows.map(row => [row.Date, row.InvoiceNumber, row.PaymentMethod, row.PaymentAmount])).toEqual([
+      ['2026-07-24', 'SO-WALLET', 'PASS', 120000],
+      ['2026-07-24', 'SO-SPLIT', 'PASS', 120000],
+      ['2026-07-24', 'SO-SPLIT', 'CASH', 80000],
+    ]);
+    expect(mapSalesDetailRecords([passOrder])).toEqual([]);
+    expect(mapSalesDetailRecords([splitOrder]).filter(row => row.PaymentAmount !== null)
+      .map(row => row.PaymentMethod)).toEqual(['CASH']);
+  });
+
   it('reconciles gross sales separately from cash received across payment statuses', () => {
     const orderForStatus = (
       invoice: string,

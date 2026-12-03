@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildWalletAccountTransactionsQuery,
-  buildWalletTransactionsQuery,
+  walletToday,
+  walletFilterDay,
   formatMyanmarWalletDateTime,
   formatSignedMmk,
   getMyanmarWalletDateKey,
@@ -35,29 +35,10 @@ describe('wallet transaction report', () => {
     expect(summary.invalidAmountCount).toBe(0);
   });
 
-  it('filters on parsed Myanmar dates and has no silent 100-row limit', () => {
-    const query = buildWalletTransactionsQuery({
-      clinicCode: 'denovo',
-      startDate: new Date(2026, 6, 1),
-      endDate: new Date(2026, 6, 21),
-    });
-
-    expect(query).toContain("SAFE.PARSE_DATETIME('%Y-%m-%d %H:%M:%S', createddate_myanmar)");
-    expect(query).toContain("DATE('2026-07-01')");
-    expect(query).toContain("DATE('2026-07-21')");
-    expect(query).not.toContain('LIMIT 100');
-  });
-
-  it('builds an uncapped, safely escaped account ledger query', () => {
-    const query = buildWalletAccountTransactionsQuery({
-      clinicCode: "de'novo",
-      ownerName: "O'Brien",
-    });
-
-    expect(query).toContain("LOWER('de''novo')");
-    expect(query).toContain("TRIM('O''Brien')");
-    expect(query).toContain('SAFE_CAST(balance AS NUMERIC) AS amount');
-    expect(query).toContain("SAFE.PARSE_DATETIME('%Y-%m-%d %H:%M:%S', createddate_myanmar)");
-    expect(query).not.toContain('LIMIT');
+  it('opens the report on the Myanmar calendar day at the UTC date boundary', () => {
+    expect(walletToday(new Date('2026-12-02T17:29:59.999Z'))).toBe('2026-12-02');
+    expect(walletToday(new Date('2026-12-02T17:30:00.000Z'))).toBe('2026-12-03');
+    expect(walletFilterDay(new Date(2026, 11, 1))).toBe('2026-12-01');
+    expect(walletFilterDay(null)).toBeUndefined();
   });
 });

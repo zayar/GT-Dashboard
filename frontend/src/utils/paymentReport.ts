@@ -15,6 +15,9 @@ export const normalizePaymentMethod = (value: string | null | undefined): string
   value?.trim().toUpperCase() || 'UNSPECIFIED'
 );
 
+export const isCollectionMethod = (value: string | null | undefined): boolean =>
+  normalizePaymentMethod(value) !== 'PASS';
+
 export const parsePaymentAmount = (value: number | string | null | undefined): number | null => {
   if (value === null || value === undefined || value === '') return null;
   const parsed = typeof value === 'number' ? value : Number(value.replace(/,/g, ''));

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Paper,
   Table,
@@ -27,34 +27,28 @@ import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
-import axios from 'axios';
-import { format } from 'date-fns';
+import { writeFile } from 'xlsx';
+import WalletReportSelector from './WalletReportSelector';
+import { useCustomerWalletSummary, type CustomerWalletBalance as WalletAccount } from '../hooks/useWalletReports';
+import { buildCustomerWalletWorkbook } from '../utils/walletWorkbooks';
 import { useClinic } from '../contexts/ClinicContext';
-import { useNavigate } from 'react-router-dom';
-import { buildWalletAccountsQuery, summarizeWalletAccounts } from '../utils/walletAccountReport';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
+import { summarizeWalletAccounts } from '../utils/walletAccountReport';
 import {
   formatMmk,
   formatMyanmarWalletDateTime,
-  MYANMAR_TIME_ZONE_LABEL,
+  walletToday,
 } from '../utils/walletTransactionReport';
 
-interface WalletAccount {
-  name: string;
-  phoneNumber: string;
-  balance: string | number | null;
-  transactionCount: number;
-  lastActivity: string;
-  needsReview: boolean;
-}
+const NO_ACCOUNTS: WalletAccount[] = [];
 
 const Wallet: React.FC = () => {
-  const [walletAccounts, setWalletAccounts] = useState<WalletAccount[]>([]);
-  const [filteredAccounts, setFilteredAccounts] = useState<WalletAccount[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const asOfDay = params.get('asOf') || walletToday();
+  const { data, loading, error, retry: handleRetry } = useCustomerWalletSummary({ toDay: asOfDay });
+  const walletAccounts = data ?? NO_ACCOUNTS;
   const [searchTerm, setSearchTerm] = useState('');
-  const [retryCount, setRetryCount] = useState(0);
-  
+
   // Sorting state
   const [sortConfig, setSortConfig] = useState<{
     key: keyof WalletAccount;
@@ -67,95 +61,8 @@ const Wallet: React.FC = () => {
   // Get current clinic from context
   const { currentClinic } = useClinic();
   
-  // Add navigation
-  const navigate = useNavigate();
-  
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
-  
-  const fetchWalletAccounts = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    
-    if (!currentClinic?.pass_id) {
-      setError('The selected clinic is not connected to a wallet account.');
-      setWalletAccounts([]);
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const query = buildWalletAccountsQuery(currentClinic.pass_id);
-      
-      console.log('Wallet accounts query for clinic:', currentClinic.name, query);
-      const searchQuery = new URLSearchParams({
-        projectId: "piti-pass",
-        location: "us-central1",
-      })
-      try {
-        const response = await axios.post(`${import.meta.env.VITE_API_URL}/query2?${searchQuery}`, 
-          { query },
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`
-            },
-            timeout: 30000 // 30 seconds timeout
-          }
-        );
-        
-        if (response.data && response.data.success && response.data.data) {
-          console.log(`Fetched ${response.data.data.length} wallet accounts for clinic: ${currentClinic.name}`);
-          
-          // Format the data to ensure numeric values are handled correctly
-          const formattedAccounts = response.data.data.map((account: any) => ({
-            ...account,
-            name: account.name?.trim() || 'Unknown account',
-            phoneNumber: account.phoneNumber || '',
-            balance: account.balance ?? null,
-            transactionCount: parseInt(account.transactionCount, 10) || 0,
-            lastActivity: account.lastActivity || '',
-            needsReview: Boolean(account.needsReview),
-          }));
-          
-          setWalletAccounts(formattedAccounts);
-        } else {
-          console.warn('Invalid data format from backend:', response.data);
-          throw new Error('Backend returned invalid data format');
-        }
-      } catch (axiosError: any) {
-        console.error('Query execution error:', axiosError.response?.data || axiosError);
-        
-        // Log more detailed error information if available
-        if (axiosError.response?.data?.error) {
-          console.error('SQL Error details:', axiosError.response.data.error);
-        }
-        
-        throw axiosError;
-      }
-    } catch (err: any) {
-      console.error('Error loading wallet accounts:', err);
-      if (err.name === 'AbortError' || err.code === 'ECONNABORTED' || 
-          err.code === 'ETIMEDOUT' || (err.response && err.response.status >= 500)) {
-        setError('Connection to the wallet service timed out. No account balances are being shown.');
-      } else if (err.response && err.response.status === 401) {
-        setError('Authentication failed. Please log in again.');
-      } else if (err.response && err.response.status === 403) {
-        setError('You do not have permission to access this data.');
-      } else {
-        const errorDetails = err.response?.data?.error || err.message || 'Unknown error';
-        setError(`Error loading wallet accounts: ${errorDetails}`);
-      }
-
-      setWalletAccounts([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentClinic]);
-  
-  useEffect(() => {
-    fetchWalletAccounts();
-  }, [retryCount, fetchWalletAccounts]);
   
   // Compare function for sorting
   const compareValues = (key: keyof WalletAccount, a: WalletAccount, b: WalletAccount, direction: 'ascending' | 'descending') => {
@@ -195,52 +102,7 @@ const Wallet: React.FC = () => {
     setSortConfig({ key, direction });
   };
   
-  // Export to CSV function
-  const exportToCSV = () => {
-    // CSV Headers
-    const headers = [
-      'Account Name',
-      'Phone Number',
-      'Current Balance (MMK)',
-      'Transaction Count',
-      `Last Activity (${MYANMAR_TIME_ZONE_LABEL})`,
-      'Status',
-    ];
-    
-    // Format data for CSV
-    const data = filteredAccounts.map(account => [
-      account.name,
-      account.phoneNumber,
-      account.balance,
-      account.transactionCount.toString(),
-      account.lastActivity,
-      account.needsReview ? 'Needs review' : Number(account.balance ?? 0) > 0 ? 'Funded' : 'Zero balance',
-    ]);
-    
-    // Combine headers and data
-    const csvContent = [
-      headers.join(','),
-      ...data.map(row => row.map(cell => {
-        // Escape commas and quotes in cell content
-        const cellContent = String(cell || '').replace(/"/g, '""');
-        return cellContent.includes(',') ? `"${cellContent}"` : cellContent;
-      }).join(','))
-    ].join('\n');
-    
-    // Create and download file
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `wallet_accounts_${format(new Date(), 'yyyy-MM-dd')}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-  
-  // Filter wallet accounts based on search
-  useEffect(() => {
+  const filteredAccounts = useMemo(() => {
     let filtered = [...walletAccounts];
     
     // Apply search filter
@@ -248,7 +110,7 @@ const Wallet: React.FC = () => {
       const term = searchTerm.toLowerCase();
       filtered = filtered.filter(account => 
         account.name.toLowerCase().includes(term) ||
-        account.phoneNumber.toLowerCase().includes(term)
+        (account.phoneNumber || '').toLowerCase().includes(term)
       );
     }
     
@@ -259,44 +121,26 @@ const Wallet: React.FC = () => {
       );
     }
     
-    setFilteredAccounts(filtered);
+    return filtered;
   }, [walletAccounts, searchTerm, sortConfig]);
   
   const handleSearchClear = () => {
     setSearchTerm('');
   };
   
-  const handleRetry = () => {
-    setRetryCount(prev => prev + 1);
+  const historyPath = (account: WalletAccount) => {
+    const query = new URLSearchParams({ customer: account.customerId, asOf: asOfDay });
+    return `/wallet-transactions/${encodeURIComponent(account.name)}?${query}`;
   };
-  
-  // Handle click on wallet owner name
-  const handleNameClick = (name: string) => {
-    // Navigate to wallet transaction details page with the owner name
-    navigate(`/wallet-transactions/${encodeURIComponent(name)}`);
-  };
+
+  const exportToExcel = () => writeFile(buildCustomerWalletWorkbook(filteredAccounts, asOfDay),
+    `customer_wallet_summary_${currentClinic?.code}_${asOfDay}.xlsx`);
 
   const accountSummary = useMemo(
     () => summarizeWalletAccounts(filteredAccounts),
     [filteredAccounts],
   );
 
-  const latestActivity = useMemo(
-    () => walletAccounts.reduce(
-      (latest, account) => account.lastActivity > latest ? account.lastActivity : latest,
-      '',
-    ),
-    [walletAccounts],
-  );
-  
-  if (loading) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="200px">
-        <CircularProgress />
-      </Box>
-    );
-  }
-  
   return (
     <Paper 
       sx={{ 
@@ -325,7 +169,7 @@ const Wallet: React.FC = () => {
         }}
       >
         <AccountBalanceWalletIcon fontSize="large" />
-        Wallet Accounts
+        Wallet Liability Account
         {currentClinic && (
           <Typography component="span" sx={{
             ml: 2,
@@ -343,8 +187,7 @@ const Wallet: React.FC = () => {
         )}
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mt: -2, mb: 2 }}>
-        Current wallet balances from each account’s latest ledger entry.
-        {latestActivity && ` Latest activity: ${formatMyanmarWalletDateTime(latestActivity)} MMT.`}
+        Customer balances at the end of the selected Myanmar day. Today’s balances update as transactions arrive.
       </Typography>
       
       {error && (
@@ -444,18 +287,19 @@ const Wallet: React.FC = () => {
           }}
         />
         
+        <TextField type="date" size="small" label="Balance as of (MMT)" value={asOfDay}
+          inputProps={{ max: walletToday() }} InputLabelProps={{ shrink: true }}
+          onChange={event => setParams({ asOf: event.target.value || walletToday() }, { replace: true })} />
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ width: { xs: '100%', sm: 'auto' } }}>
-          <Button variant="outlined" size="small" startIcon={<ReplayIcon />} onClick={fetchWalletAccounts}>
+          <Button variant="outlined" size="small" startIcon={<ReplayIcon />} onClick={handleRetry} disabled={loading}>
             Refresh
           </Button>
-          <Button variant="contained" size="small" onClick={() => navigate('/transactions')}>
-            View All Transactions
-          </Button>
+          <WalletReportSelector />
           <Button
             variant="outlined"
             size="small"
             startIcon={<FileDownloadIcon />}
-            onClick={exportToCSV}
+            onClick={exportToExcel}
             disabled={filteredAccounts.length === 0}
             sx={{
               color: isDarkMode ? theme.palette.primary.light : theme.palette.primary.main,
@@ -466,11 +310,13 @@ const Wallet: React.FC = () => {
               }
             }}
           >
-            Export CSV
+            Export Excel
           </Button>
         </Stack>
       </Box>
 
+      {loading && <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>}
+      {data && <>
       <Box
         sx={{
           display: 'grid',
@@ -480,10 +326,10 @@ const Wallet: React.FC = () => {
         }}
       >
         {[
-          { label: 'Total wallet balance', value: formatMmk(accountSummary.totalBalance), color: theme.palette.primary.main },
-          { label: 'Wallet accounts', value: accountSummary.totalAccounts.toLocaleString() },
-          { label: 'Funded accounts', value: accountSummary.fundedAccounts.toLocaleString(), color: theme.palette.success.main },
-          { label: 'Zero-balance accounts', value: accountSummary.zeroBalanceAccounts.toLocaleString(), color: theme.palette.text.secondary },
+          { label: searchTerm ? 'Customer wallet liability (filtered)' : 'Customer wallet liability', value: formatMmk(accountSummary.invalidBalanceAccounts ? null : accountSummary.totalBalance), color: theme.palette.primary.main },
+          { label: 'Customers', value: accountSummary.totalAccounts.toLocaleString() },
+          { label: 'Customers with funds', value: accountSummary.fundedAccounts.toLocaleString(), color: theme.palette.success.main },
+          { label: 'Zero-balance customers', value: accountSummary.zeroBalanceAccounts.toLocaleString(), color: theme.palette.text.secondary },
           { label: 'Needs review', value: accountSummary.needsReviewAccounts.toLocaleString(), color: theme.palette.warning.main },
         ].map(card => (
           <Paper
@@ -501,7 +347,7 @@ const Wallet: React.FC = () => {
 
       {accountSummary.invalidBalanceAccounts > 0 && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          {accountSummary.invalidBalanceAccounts} accounts have an invalid balance and are excluded from the total.
+          {accountSummary.invalidBalanceAccounts} customers have an unknown balance. The total is unavailable.
         </Alert>
       )}
       
@@ -511,7 +357,7 @@ const Wallet: React.FC = () => {
           color={isDarkMode ? "rgba(255,255,255,0.7)" : "text.secondary"}
           sx={{ fontStyle: 'italic' }}
         >
-          Showing {filteredAccounts.length} of {walletAccounts.length} wallet accounts
+          Showing {filteredAccounts.length} of {walletAccounts.length} customers
         </Typography>
       </Box>
       
@@ -630,7 +476,7 @@ const Wallet: React.FC = () => {
                 }}
               >
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
-                  CURRENT BALANCE (MMK)
+                  CLOSING BALANCE (MMK)
                   {sortConfig.key === 'balance' && (
                     <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', ml: 0.5 }}>
                       {sortConfig.direction === 'ascending' 
@@ -689,8 +535,8 @@ const Wallet: React.FC = () => {
           </TableHead>
           <TableBody>
             {filteredAccounts.length > 0 ? (
-              filteredAccounts.map((account, index) => (
-                <TableRow key={`${account.name}-${account.phoneNumber}-${index}`}>
+              filteredAccounts.map((account) => (
+                <TableRow key={account.customerId}>
                   <TableCell sx={{ 
                     color: isDarkMode ? theme.palette.common.white : undefined,
                     fontWeight: 'medium',
@@ -699,11 +545,11 @@ const Wallet: React.FC = () => {
                     <Stack direction="row" spacing={1} alignItems="center">
                       <Typography sx={{ fontWeight: 600 }}>{account.name}</Typography>
                       <Chip
-                        label={account.needsReview
+                        label={account.needsReview || account.balance === null
                           ? 'Needs review'
-                          : Number(account.balance ?? 0) > 0 ? 'Funded' : 'Zero balance'}
+                          : account.balance > 0 ? 'Funded' : account.balance < 0 ? 'Negative balance' : 'Zero balance'}
                         size="small"
-                        color={account.needsReview
+                        color={account.needsReview || account.balance === null
                           ? 'warning'
                           : Number(account.balance ?? 0) > 0 ? 'success' : 'default'}
                         variant="outlined"
@@ -730,7 +576,7 @@ const Wallet: React.FC = () => {
                   </TableCell>
                   <TableCell sx={{ width: '18%', whiteSpace: 'nowrap' }}>
                     <Typography variant="body2">
-                      {formatMyanmarWalletDateTime(account.lastActivity)}
+                      {formatMyanmarWalletDateTime(account.lastActivity || '')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">MMT</Typography>
                   </TableCell>
@@ -755,9 +601,8 @@ const Wallet: React.FC = () => {
                     <Button
                       size="small"
                       variant="text"
-                      disabled={account.needsReview}
-                      title={account.needsReview ? 'This wallet needs an account name before history can be opened.' : undefined}
-                      onClick={() => handleNameClick(account.name)}
+                      component={RouterLink}
+                      to={historyPath(account)}
                     >
                       View history
                     </Button>
@@ -779,6 +624,7 @@ const Wallet: React.FC = () => {
           </TableBody>
         </Table>
       </TableContainer>
+      </>}
     </Paper>
   );
 };

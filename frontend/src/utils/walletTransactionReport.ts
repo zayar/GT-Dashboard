@@ -1,4 +1,4 @@
-import { format } from 'date-fns';
+import { format, isValid } from 'date-fns';
 
 export const MYANMAR_TIME_ZONE_LABEL = 'MMT (UTC+06:30)';
 
@@ -8,21 +8,13 @@ export interface WalletTransactionSummaryInput {
   amount: string | number | null;
 }
 
-interface WalletTransactionQueryOptions {
-  clinicCode: string;
-  startDate: Date | null;
-  endDate: Date | null;
-}
-
-interface WalletAccountTransactionQueryOptions {
-  clinicCode: string;
-  ownerName: string;
-}
-
 const MYANMAR_DATE_TIME_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/;
 
-const escapeSqlLiteral = (value: string): string => value.replace(/'/g, "''");
+export const walletToday = (now = new Date()): string =>
+  new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yangon', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+
+export const walletFilterDay = (date: Date | null) => date && isValid(date) ? format(date, 'yyyy-MM-dd') : undefined;
 
 export const parseWalletNumber = (value: string | number | null | undefined): number | null => {
   if (value === null || value === undefined || value === '') return null;
@@ -70,75 +62,6 @@ export const formatMyanmarWalletDateTime = (value: string): string => {
 
   return `${monthName} ${Number(day)}, ${year}, ${displayHour}:${minute} ${period}`;
 };
-
-export const buildWalletTransactionsQuery = ({
-  clinicCode,
-  startDate,
-  endDate,
-}: WalletTransactionQueryOptions): string => {
-  const dateConditions: string[] = [];
-  const myanmarDateExpression =
-    "DATE(SAFE.PARSE_DATETIME('%Y-%m-%d %H:%M:%S', createddate_myanmar))";
-
-  if (startDate) {
-    dateConditions.push(`${myanmarDateExpression} >= DATE('${format(startDate, 'yyyy-MM-dd')}')`);
-  }
-  if (endDate) {
-    dateConditions.push(`${myanmarDateExpression} <= DATE('${format(endDate, 'yyyy-MM-dd')}')`);
-  }
-
-  return `
-    SELECT
-      transactionNumber,
-      type,
-      status,
-      SAFE_CAST(balance AS NUMERIC) AS amount,
-      comment,
-      SAFE_CAST(accountbalance AS NUMERIC) AS walletBalanceAfter,
-      mainAccountID,
-      MainAccountName AS walletAccount,
-      senderName,
-      senderPhone,
-      recipientName,
-      recipientPhone,
-      createddate_myanmar,
-      ClinicCode,
-      ClinicName
-    FROM \`piti-pass.passdb_prod.wallettransaction\`
-    WHERE LOWER(ClinicCode) = LOWER('${escapeSqlLiteral(clinicCode)}')
-      ${dateConditions.map(condition => `AND ${condition}`).join('\n      ')}
-    ORDER BY SAFE.PARSE_DATETIME('%Y-%m-%d %H:%M:%S', createddate_myanmar) DESC,
-      transactionNumber DESC,
-      status ASC
-  `;
-};
-
-export const buildWalletAccountTransactionsQuery = ({
-  clinicCode,
-  ownerName,
-}: WalletAccountTransactionQueryOptions): string => `
-  SELECT
-    transactionNumber,
-    type,
-    status,
-    SAFE_CAST(balance AS NUMERIC) AS amount,
-    comment,
-    SAFE_CAST(accountbalance AS NUMERIC) AS walletBalanceAfter,
-    mainAccountID,
-    MainAccountName AS walletAccount,
-    senderName,
-    senderPhone,
-    recipientName,
-    recipientPhone,
-    createddate_myanmar,
-    ClinicCode,
-    ClinicName
-  FROM \`piti-pass.passdb_prod.wallettransaction\`
-  WHERE LOWER(ClinicCode) = LOWER('${escapeSqlLiteral(clinicCode)}')
-    AND TRIM(MainAccountName) = TRIM('${escapeSqlLiteral(ownerName)}')
-  ORDER BY SAFE.PARSE_DATETIME('%Y-%m-%d %H:%M:%S', createddate_myanmar) DESC,
-    transactionNumber DESC
-`;
 
 export const summarizeWalletTransactions = (transactions: WalletTransactionSummaryInput[]) => {
   const uniqueTransactions = new Set(transactions.map(transaction => transaction.transactionNumber)).size;

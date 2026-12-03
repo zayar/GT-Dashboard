@@ -7,6 +7,7 @@ import {
   buildSalesBySalesPersonTransactions,
   filterReportableSalesTransactions,
 } from './salesBySalesPerson';
+import { isCollectionMethod } from './paymentReport';
 
 export const CANONICAL_SALES_METRICS = {
   grossSales: {
@@ -58,15 +59,16 @@ export const summarizeCanonicalActivityMetrics = (
   const invoices = filterReportableSalesTransactions(
     buildSalesBySalesPersonTransactions(salesRecords),
   );
+  const collections = paymentRecords.filter(payment => isCollectionMethod(payment.PaymentMethod));
 
   return {
     grossSales: invoices.reduce((sum, invoice) => sum + invoice.SalesAmount, 0),
-    paymentsReceived: paymentRecords.reduce(
+    paymentsReceived: collections.reduce(
       (sum, payment) => sum + (Number(payment.PaymentAmount) || 0),
       0,
     ),
     invoiceCount: invoices.length,
-    paymentCount: paymentRecords.length,
+    paymentCount: collections.length,
   };
 };
 

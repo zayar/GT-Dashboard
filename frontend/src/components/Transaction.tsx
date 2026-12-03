@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Paper,
   Table,
@@ -27,52 +27,35 @@ import ReplayIcon from '@mui/icons-material/Replay';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
-import axios from 'axios';
+import { writeFile } from 'xlsx';
+import WalletReportSelector from './WalletReportSelector';
+import { useWalletLedger, type WalletEntry as Transaction } from '../hooks/useWalletReports';
+import { buildWalletLedgerWorkbook } from '../utils/walletWorkbooks';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider, DatePicker } from '@mui/x-date-pickers';
-import { format, startOfMonth } from 'date-fns';
+import { parseISO, startOfMonth } from 'date-fns';
 import { useClinic } from '../contexts/ClinicContext';
 import {
-  buildWalletTransactionsQuery,
+  walletFilterDay,
+  walletToday,
   formatMmk,
   formatMyanmarWalletDateTime,
   formatSignedMmk,
-  getMyanmarWalletDateKey,
   MYANMAR_TIME_ZONE_LABEL,
   summarizeWalletTransactions,
 } from '../utils/walletTransactionReport';
 
-// Updated interface to match the BigQuery schema
-interface Transaction {
-  transactionNumber: string;
-  type: string;
-  status: string;
-  amount: string | number | null;
-  comment: string;
-  walletBalanceAfter: string | number | null;
-  mainAccountID: string;
-  walletAccount: string;
-  senderName: string;
-  senderPhone: string;
-  recipientName: string;
-  recipientPhone: string;
-  createddate_myanmar: string;
-  ClinicCode: string;
-  ClinicName: string;
-}
+const NO_ENTRIES: Transaction[] = [];
 
 const Transaction: React.FC = () => {
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [filteredTransactions, setFilteredTransactions] = useState<Transaction[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [retryCount, setRetryCount] = useState(0);
-  
-  // Date filter states
-  const [startDate, setStartDate] = useState<Date | null>(startOfMonth(new Date()));
-  const [endDate, setEndDate] = useState<Date | null>(new Date());
-  
+  const [startDate, setStartDate] = useState<Date | null>(() => startOfMonth(parseISO(walletToday())));
+  const [endDate, setEndDate] = useState<Date | null>(() => parseISO(walletToday()));
+  const fromDay = walletFilterDay(startDate);
+  const toDay = walletFilterDay(endDate);
+  const { data, loading, error, retry: handleRetry } = useWalletLedger({ fromDay, toDay });
+  const transactions = data ?? NO_ENTRIES;
+
   // Get current clinic from context
   const { currentClinic } = useClinic();
   
@@ -88,79 +71,6 @@ const Transaction: React.FC = () => {
     direction: 'descending', // Default: newest first
   });
 
-  const fetchTransactions = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    
-    try {
-      if (!currentClinic?.pass_id) {
-        throw new Error('The selected clinic is not connected to a wallet account.');
-      }
-
-      const query = buildWalletTransactionsQuery({
-        clinicCode: currentClinic.pass_id,
-        startDate,
-        endDate,
-      });
-      
-      console.log('Executing wallet transaction query:', query);
-      const searchQuery = new URLSearchParams({
-        projectId: "piti-pass",
-        location: "us-central1",
-      })
-      try {
-        const response = await axios.post(`${import.meta.env.VITE_API_URL}/query2?${searchQuery}`, 
-          { query },
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`
-            },
-            timeout: 30000 // Increase timeout to 30 seconds
-          }
-        );
-        
-        if (response.data && response.data.success && response.data.data) {
-          console.log(`Fetched ${response.data.data.length} wallet ledger entries for clinic: ${currentClinic.name}`);
-          setTransactions(response.data.data);
-        } else {
-          console.warn('Invalid data format from backend:', response.data);
-          throw new Error('Backend returned invalid data format');
-        }
-      } catch (axiosError: any) {
-        console.error('Query execution error:', axiosError.response?.data || axiosError);
-        
-        // Log more detailed error information if available
-        if (axiosError.response?.data?.error) {
-          console.error('SQL Error details:', axiosError.response.data.error);
-        }
-        
-        throw axiosError;
-      }
-    } catch (err: any) {
-      console.error('Error loading transactions:', err);
-      if (err.name === 'AbortError' || err.code === 'ECONNABORTED' || 
-          err.code === 'ETIMEDOUT' || (err.response && err.response.status >= 500)) {
-        setError('Connection to the wallet service timed out. No transaction data is being shown.');
-      } else if (err.response && err.response.status === 401) {
-        setError('Authentication failed. Please log in again.');
-      } else if (err.response && err.response.status === 403) {
-        setError('You do not have permission to access this data.');
-      } else {
-        const errorDetails = err.response?.data?.error || err.message || 'Unknown error';
-        setError(`Error loading transactions: ${errorDetails}`);
-      }
-
-      setTransactions([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [startDate, endDate, currentClinic]);
-
-  useEffect(() => {
-    fetchTransactions();
-  }, [retryCount, fetchTransactions]);
-
   // Add comparison function for date sorting
   const compareValues = (key: keyof Transaction, a: Transaction, b: Transaction, direction: 'ascending' | 'descending') => {
     if (key === 'createddate_myanmar') {
@@ -170,12 +80,16 @@ const Transaction: React.FC = () => {
     }
     
     // Default string comparison for other fields
+    if (key === 'amount' || key === 'walletBalanceAfter') {
+      const comparison = (a[key] ?? -Infinity) - (b[key] ?? -Infinity);
+      return direction === 'ascending' ? comparison : -comparison;
+    }
     if (!a[key] && !b[key]) return 0;
     if (!a[key]) return direction === 'ascending' ? -1 : 1;
     if (!b[key]) return direction === 'ascending' ? 1 : -1;
     
-    const aValue = a[key].toString().toLowerCase();
-    const bValue = b[key].toString().toLowerCase();
+    const aValue = String(a[key]).toLowerCase();
+    const bValue = String(b[key]).toLowerCase();
     
     if (aValue < bValue) return direction === 'ascending' ? -1 : 1;
     if (aValue > bValue) return direction === 'ascending' ? 1 : -1;
@@ -193,64 +107,7 @@ const Transaction: React.FC = () => {
     setSortConfig({ key, direction });
   };
   
-  // Add CSV export function
-  const exportToCSV = () => {
-    // CSV Headers
-    const headers = [
-      `Date (${MYANMAR_TIME_ZONE_LABEL})`,
-      'Transaction Number',
-      'Type',
-      'Direction',
-      'Amount (MMK)',
-      'Wallet Account',
-      'Wallet Balance After (MMK)',
-      'Comment',
-      'Sender Name',
-      'Sender Phone',
-      'Recipient Name',
-      'Recipient Phone'
-    ];
-    
-    // Format data for CSV
-    const data = filteredTransactions.map(t => [
-      t.createddate_myanmar,
-      t.transactionNumber,
-      t.type,
-      t.status,
-      t.amount,
-      t.walletAccount || 'N/A',
-      t.walletBalanceAfter,
-      t.comment,
-      t.senderName || 'N/A',
-      t.senderPhone || 'N/A',
-      t.recipientName || 'N/A',
-      t.recipientPhone || 'N/A'
-    ]);
-    
-    // Combine headers and data
-    const csvContent = [
-      headers.join(','),
-      ...data.map(row => row.map(cell => {
-        // Escape commas and quotes in cell content
-        const cellContent = String(cell || '').replace(/"/g, '""');
-        return cellContent.includes(',') ? `"${cellContent}"` : cellContent;
-      }).join(','))
-    ].join('\n');
-    
-    // Create and download file
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `transactions_${format(new Date(), 'yyyy-MM-dd')}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  useEffect(() => {
-    // Apply filters and sorting
+  const filteredTransactions = useMemo(() => {
     let filtered = [...transactions];
     
     // Filter by search term
@@ -263,19 +120,6 @@ const Transaction: React.FC = () => {
       );
     }
     
-    // Filter by date range
-    if (startDate || endDate) {
-      const startDateKey = startDate ? format(startDate, 'yyyy-MM-dd') : null;
-      const endDateKey = endDate ? format(endDate, 'yyyy-MM-dd') : null;
-      filtered = filtered.filter(transaction => {
-        const transactionDateKey = getMyanmarWalletDateKey(transaction.createddate_myanmar);
-        if (!transactionDateKey) return false;
-        if (startDateKey && transactionDateKey < startDateKey) return false;
-        if (endDateKey && transactionDateKey > endDateKey) return false;
-        return true;
-      });
-    }
-    
     // Apply sorting if a sort key is specified
     if (sortConfig.key) {
       filtered.sort((a, b) => 
@@ -283,8 +127,11 @@ const Transaction: React.FC = () => {
       );
     }
     
-    setFilteredTransactions(filtered);
-  }, [searchTerm, startDate, endDate, transactions, sortConfig]);
+    return filtered;
+  }, [searchTerm, transactions, sortConfig]);
+
+  const exportToExcel = () => writeFile(buildWalletLedgerWorkbook(filteredTransactions),
+    `wallet_transactions_${currentClinic?.code}_${fromDay || 'beginning'}_${toDay || 'latest'}.xlsx`);
 
   const handleDateClear = () => {
     setStartDate(null);
@@ -295,22 +142,10 @@ const Transaction: React.FC = () => {
     setSearchTerm('');
   };
   
-  const handleRetry = () => {
-    setRetryCount(prev => prev + 1);
-  };
-
   const walletSummary = useMemo(
     () => summarizeWalletTransactions(filteredTransactions),
     [filteredTransactions],
   );
-
-  if (loading) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="200px">
-        <CircularProgress />
-      </Box>
-    );
-  }
 
   return (
     <Paper 
@@ -354,8 +189,9 @@ const Transaction: React.FC = () => {
         )}
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mt: -2, mb: 2 }}>
-        Ledger-level wallet movements. Dates are shown in {MYANMAR_TIME_ZONE_LABEL}.
+        Wallet movements are shown in {MYANMAR_TIME_ZONE_LABEL}.
       </Typography>
+      <Box sx={{ mb: 2 }}><WalletReportSelector /></Box>
       
       {error && (
         <Alert 
@@ -465,7 +301,7 @@ const Transaction: React.FC = () => {
               <DatePicker
                 label="Start Date"
                 value={startDate}
-                onChange={(newDate) => setStartDate(newDate)}
+                onChange={(date, context) => { if (!context.validationError) setStartDate(date); }}
                 slotProps={{
                   textField: {
                     size: 'small',
@@ -525,7 +361,7 @@ const Transaction: React.FC = () => {
               <DatePicker
                 label="End Date"
                 value={endDate}
-                onChange={(newDate) => setEndDate(newDate)}
+                onChange={(date, context) => { if (!context.validationError) setEndDate(date); }}
                 minDate={startDate || undefined}
                 slotProps={{
                   textField: {
@@ -631,7 +467,7 @@ const Transaction: React.FC = () => {
               )}
               {(startDate || endDate) && (
                 <Chip 
-                  label={`Range: ${startDate ? format(startDate, 'yyyy-MM-dd') : 'Any'} to ${endDate ? format(endDate, 'yyyy-MM-dd') : 'Any'}`}
+                  label={`Range: ${fromDay || 'Any'} to ${toDay || 'Any'}`}
                   size="small" 
                   onDelete={handleDateClear}
                   sx={{
@@ -655,7 +491,8 @@ const Transaction: React.FC = () => {
             variant="outlined"
             size="small"
             startIcon={<ReplayIcon />}
-            onClick={fetchTransactions}
+            onClick={handleRetry}
+            disabled={loading}
           >
             Refresh
           </Button>
@@ -663,7 +500,7 @@ const Transaction: React.FC = () => {
             variant="outlined"
             size="small"
             startIcon={<FileDownloadIcon />}
-            onClick={exportToCSV}
+            onClick={exportToExcel}
             disabled={filteredTransactions.length === 0}
             sx={{
               color: isDarkMode ? theme.palette.primary.light : theme.palette.primary.main,
@@ -674,11 +511,13 @@ const Transaction: React.FC = () => {
               }
             }}
           >
-            Export CSV
+            Export Excel
           </Button>
         </Stack>
       </Box>
 
+      {loading && <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>}
+      {data && <>
       <Box
         sx={{
           display: 'grid',
@@ -816,12 +655,8 @@ const Transaction: React.FC = () => {
 
                 return (
                 <TableRow
-                  key={`${transaction.transactionNumber}-${transaction.status}-${transaction.mainAccountID || index}`}
-                  sx={{
-                    '& > td': startsTransaction
-                      ? { borderTop: `2px solid ${alpha(theme.palette.primary.main, 0.25)}` }
-                      : undefined,
-                  }}
+                  key={transaction.entryId}
+                  sx={startsTransaction ? { '& > td': { borderTop: `2px solid ${alpha(theme.palette.primary.main, 0.25)}` } } : undefined}
                 >
                   <TableCell sx={{ color: isDarkMode ? theme.palette.common.white : undefined, whiteSpace: 'nowrap' }}>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
@@ -921,6 +756,7 @@ const Transaction: React.FC = () => {
           </TableBody>
         </Table>
       </TableContainer>
+      </>}
       
       {/* Debug Info - Only in development */}
       {process.env.NODE_ENV === 'development' && (
@@ -939,8 +775,8 @@ const Transaction: React.FC = () => {
           </Typography>
           <Typography variant="body2">
             Filter Type: Custom | 
-            Selected Date: {startDate ? format(startDate, 'yyyy-MM-dd') : 'None'} |
-            Custom Range: {startDate && endDate ? `${format(startDate, 'yyyy-MM-dd')} to ${format(endDate, 'yyyy-MM-dd')}` : 'None'}
+            Selected Date: {fromDay || 'None'} |
+            Custom Range: {fromDay && toDay ? `${fromDay} to ${toDay}` : 'None'}
           </Typography>
         </Box>
       )}

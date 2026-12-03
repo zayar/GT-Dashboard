@@ -38,7 +38,7 @@ describe('Excel report downloads', () => {
       member: { name: 'Anyone', member_id: '  ', phonenumber: '+959123', clinic_members: [{ member_id: '' }] },
       payments: [
         { id: 'p1', payment_method: 'CASH', payment_amount: 75.5, payment_date: '2026-11-05T01:00:00Z' },
-        { id: 'p2', payment_method: 'CARD', payment_amount: 20, payment_date: '2026-11-05T01:02:00Z' },
+        { id: 'p2', payment_method: 'PASS', payment_amount: 20, payment_date: '2026-11-05T01:02:00Z', is_increasement: true },
       ],
       order_items: [
         { id: 'i1', quantity: 1, service: { name: 'မျက်နှာ' } },
@@ -65,6 +65,13 @@ describe('Excel report downloads', () => {
     expect(XLSX.utils.sheet_to_json(book.Sheets['Payment Summary'], { header: 1 })).toEqual([
       ['Payment Method', 'Transaction Count', 'Total Amount (MMK)', 'Branch', 'Currency'],
       ['CASH', 1, 75.5, 'Branch A', 'MMK'], ['Grand Total', 1, 75.5, '', 'MMK'],
+    ]);
+    const passBook = reopen(buildPaymentWorkbook(labelBranchRows(branch, filterPaymentsByMethod(rows, ['PASS'])), 'MMK'));
+    expect(XLSX.utils.sheet_to_json(passBook.Sheets['Payment Summary'], { header: 1 }).slice(1)).toEqual([
+      ['PASS', 1, 20, 'Branch A', 'MMK'], ['Grand Total', 1, 20, '', 'MMK'],
+    ]);
+    expect(XLSX.utils.sheet_to_json(passBook.Sheets['Detailed Transactions'])).toEqual([
+      expect.objectContaining({ 'Invoice Number': 'SO-1', 'Payment Method': 'PASS', 'Paid Amount (MMK)': 20 }),
     ]);
     const assigned = mapPaymentReportRecords([{ ...order, member: { ...order.member, clinic_members: [{ member_id: '၀၀၂' }] } }],
       new Date(2026, 10, 5), new Date(2026, 10, 5, 23, 59, 59));

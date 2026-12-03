@@ -3,6 +3,7 @@ import {
   toMyanmarUtcIso,
 } from './apicoreReports';
 import { readOrderItemDiscount } from '../utils/orderItemDiscount';
+import { isCollectionMethod, normalizePaymentMethod } from '../utils/paymentReport';
 
 const REPORT_BATCH_SIZE = 300;
 const MAX_REPORT_ORDERS = 50_000;
@@ -102,6 +103,7 @@ interface RawOrderPayment {
   id: string;
   payment_amount: number | string;
   payment_method?: string | null;
+  is_increasement?: boolean;
   payment_note?: string | null;
   payment_date: string;
 }
@@ -243,6 +245,7 @@ const GET_SALES_PAYMENT_ORDERS = `
         id
         payment_amount
         payment_method
+        is_increasement
         payment_note
         payment_date
       }
@@ -500,14 +503,6 @@ function formatWallClockDate(value: Date) {
   return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 }
 
-function normalizedMethod(value: string | null | undefined) {
-  return value?.trim().toUpperCase() || 'UNSPECIFIED';
-}
-
-function isReportableMethod(value: string | null | undefined) {
-  return normalizedMethod(value) !== 'PASS';
-}
-
 function customerName(order: RawReportOrder) {
   return order.member?.clinic_members?.[0]?.name?.trim()
     || order.member?.name?.trim()
@@ -617,11 +612,14 @@ function practitionerNamesForSalesItem(
   return Array.from(names).join(', ');
 }
 
-function reportablePayments(order: RawReportOrder) {
+function reportablePayments(order: RawReportOrder, { includePassRedemptions = false } = {}) {
   const seen = new Set<string>();
 
   return (order.payments ?? []).filter((payment) => {
-    if (!(parseNumber(payment.payment_amount) > 0) || !isReportableMethod(payment.payment_method)) {
+    if (!(parseNumber(payment.payment_amount) > 0)) {
+      return false;
+    }
+    if (!isCollectionMethod(payment.payment_method) && (!includePassRedemptions || payment.is_increasement === false)) {
       return false;
     }
 
@@ -641,7 +639,7 @@ function reportablePayments(order: RawReportOrder) {
 
 export function mapSalesDetailRecords(orders: RawReportOrder[]): SalesDetailRecord[] {
   return orders
-    .filter((order) => order.status !== 'CANCEL' && isReportableMethod(order.payment_method))
+    .filter((order) => order.status !== 'CANCEL' && isCollectionMethod(order.payment_method))
     .flatMap((order) => {
       const items = order.order_items ?? [];
       const payments = reportablePayments(order);
@@ -662,7 +660,7 @@ export function mapSalesDetailRecords(orders: RawReportOrder[]): SalesDetailReco
         const serviceName = baseName && occurrence > 1
           ? `${baseName} #${occurrence}`
           : baseName;
-        const method = normalizedMethod(payment?.payment_method ?? order.payment_method);
+        const method = normalizePaymentMethod(payment?.payment_method ?? order.payment_method);
 
         return {
           Date: formatMyanmarDate(order.created_at),
@@ -746,7 +744,7 @@ export function mapPaymentReportRecords(
 
     const names = paymentItemNames(order.order_items ?? []);
 
-    return reportablePayments(order)
+    return reportablePayments(order, { includePassRedemptions: true })
       .filter((payment) => {
         const paymentTime = new Date(payment.payment_date).getTime();
         return !Number.isNaN(paymentTime)
@@ -761,7 +759,7 @@ export function mapPaymentReportRecords(
         MemberId: assignedMemberId(order),
         SalePerson: sellerName(order),
         ...names,
-        PaymentMethod: normalizedMethod(payment.payment_method),
+        PaymentMethod: normalizePaymentMethod(payment.payment_method),
         PaymentStatus: order.payment_status ?? '',
         WalletTopUp: walletTopUp(order),
         PaymentAmount: parseNumber(payment.payment_amount),
@@ -799,7 +797,7 @@ export function mapOutstandingReportRecords(
       order.status !== 'ACTIVE'
       || orderTime > asOfEndTime
       || invoiceTotal <= 0
-      || !isReportableMethod(order.payment_method)
+      || !isCollectionMethod(order.payment_method)
     ) {
       return [];
     }
@@ -830,7 +828,7 @@ export function mapOutstandingReportRecords(
         .filter((name): name is string => Boolean(name)),
     )).join(' · ');
     const paymentMethods = Array.from(new Set(
-      paymentsToDate.map((payment) => normalizedMethod(payment.payment_method)),
+      paymentsToDate.map((payment) => normalizePaymentMethod(payment.payment_method)),
     )).join(' · ');
     const lastPayment = [...paymentsToDate]
       .sort((left, right) => right.payment_date.localeCompare(left.payment_date))[0];
@@ -876,7 +874,7 @@ export function mapCreditReceivedRecords(
       order.status !== 'ACTIVE'
       || invoiceDate > selectedReceiptDate
       || invoiceTotal <= 0
-      || !isReportableMethod(order.payment_method)
+      || !isCollectionMethod(order.payment_method)
     ) {
       return [];
     }
@@ -909,7 +907,7 @@ export function mapCreditReceivedRecords(
           CustomerPhoneNumber: customerPhoneNumber(order),
           MemberId: memberId(order),
           SalePerson: sellerName(order) || 'Unknown',
-          PaymentMethod: normalizedMethod(payment.payment_method),
+          PaymentMethod: normalizePaymentMethod(payment.payment_method),
           PaymentAmount: paymentAmount,
           PaymentNote: payment.payment_note?.trim() ?? '',
           InvoiceTotal: invoiceTotal,

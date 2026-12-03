@@ -1,16 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildWalletAccountsQuery, summarizeWalletAccounts } from './walletAccountReport';
+import { summarizeWalletAccounts } from './walletAccountReport';
 
 describe('wallet account report', () => {
-  it('uses the wallet side to select the correct account phone and latest balance', () => {
-    const query = buildWalletAccountsQuery('denovo');
-
-    expect(query).toContain('WHEN mainAccountID = sender_id THEN senderPhone');
-    expect(query).toContain('WHEN mainAccountID = recipient_id THEN recipientPhone');
-    expect(query).toContain('ORDER BY activityAt DESC, transactionNumber DESC');
-    expect(query).toContain('COUNT(DISTINCT transactionNumber)');
-    expect(query).toContain("CONCAT('Unnamed wallet · '");
-    expect(query).not.toContain('LIMIT 100');
+  it('keeps unknown balances distinct from zero', () => {
+    const summary = summarizeWalletAccounts([{ balance: null }, { balance: '0' }, { balance: 20 }]);
+    expect(summary.invalidBalanceAccounts).toBe(1);
+    expect(summary.needsReviewAccounts).toBe(1);
+    expect(summary.zeroBalanceAccounts).toBe(1);
+    expect(summary.totalBalance).toBe(20);
   });
 
   it('summarizes the verified De Novo wallet balances without double counting', () => {

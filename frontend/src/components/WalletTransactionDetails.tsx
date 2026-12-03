@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   Box,
@@ -37,48 +37,29 @@ import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded';
 import ReceiptLongRoundedIcon from '@mui/icons-material/ReceiptLongRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
-import axios from 'axios';
-import { format } from 'date-fns';
+import { writeFile } from 'xlsx';
+import { useWalletLedger, useCustomerWalletSummary, type WalletEntry as Transaction } from '../hooks/useWalletReports';
+import { buildWalletLedgerWorkbook } from '../utils/walletWorkbooks';
+import { parseISO } from 'date-fns';
 import { DatePicker, LocalizationProvider } from '@mui/x-date-pickers';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
-import { Link as RouterLink, useParams } from 'react-router-dom';
+import { Link as RouterLink, useParams, useSearchParams } from 'react-router-dom';
 import { useClinic } from '../contexts/ClinicContext';
 import {
-  buildWalletAccountTransactionsQuery,
+  walletFilterDay,
+  walletToday,
   formatMmk,
   formatMyanmarWalletDateTime,
   formatSignedMmk,
-  getMyanmarWalletDateKey,
   MYANMAR_TIME_ZONE_LABEL,
   parseWalletNumber,
   summarizeWalletTransactions,
 } from '../utils/walletTransactionReport';
 
-interface Transaction {
-  transactionNumber: string;
-  type: string;
-  status: string;
-  amount: string | number | null;
-  comment: string | null;
-  walletBalanceAfter: string | number | null;
-  mainAccountID: string | null;
-  walletAccount: string;
-  senderName: string | null;
-  senderPhone: string | null;
-  recipientName: string | null;
-  recipientPhone: string | null;
-  createddate_myanmar: string;
-  ClinicCode: string;
-  ClinicName: string;
-}
+const NO_ENTRIES: Transaction[] = [];
 
 type SortKey = 'createddate_myanmar' | 'transactionNumber' | 'type' | 'status' | 'amount' | 'walletBalanceAfter';
 type SortDirection = 'asc' | 'desc';
-
-const csvCell = (value: unknown): string => {
-  const text = String(value ?? '').replace(/"/g, '""');
-  return /[",\n\r]/.test(text) ? `"${text}"` : text;
-};
 
 const personCell = (name: string | null, phone: string | null) => (
   <Box sx={{ minWidth: 125 }}>
@@ -89,81 +70,39 @@ const personCell = (name: string | null, phone: string | null) => (
 
 const WalletTransactionDetails: React.FC = () => {
   const { ownerName } = useParams<{ ownerName: string }>();
-  const decodedOwnerName = ownerName ? decodeURIComponent(ownerName) : '';
+  const decodedOwnerName = ownerName || '';
+  const [params] = useSearchParams();
+  const customerId = params.get('customer') || undefined;
+  const initialDay = params.get('asOf');
+  const summaryPath = initialDay ? '/wallet?' + new URLSearchParams({ asOf: initialDay }) : '/wallet';
   const { currentClinic } = useClinic();
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
 
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [startDate, setStartDate] = useState<Date | null>(null);
-  const [endDate, setEndDate] = useState<Date | null>(null);
+  const [endDate, setEndDate] = useState<Date | null>(() => initialDay ? parseISO(initialDay) : null);
+  const fromDay = walletFilterDay(startDate);
+  const toDay = walletFilterDay(endDate);
+  const owner = customerId ? { customerId } : { ownerName: decodedOwnerName };
+  const ledger = useWalletLedger({ ...owner, fromDay, toDay });
+  const snapshot = useCustomerWalletSummary({ ...owner, toDay: toDay || walletToday() });
+  const transactions = ledger.data ?? NO_ENTRIES;
+  const ownerLabel = snapshot.data?.[0]?.name || transactions[0]?.walletAccount || decodedOwnerName;
+  const { loading, error } = ledger;
+  const refresh = () => { ledger.retry(); snapshot.retry(); };
   const [sortConfig, setSortConfig] = useState<{ key: SortKey; direction: SortDirection }>({
     key: 'createddate_myanmar',
     direction: 'desc',
   });
 
-  const fetchTransactions = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-
-    try {
-      if (!decodedOwnerName) throw new Error('No wallet account was selected.');
-      if (!currentClinic?.pass_id) throw new Error('The selected clinic is not connected to a wallet account.');
-
-      const query = buildWalletAccountTransactionsQuery({
-        clinicCode: currentClinic.pass_id,
-        ownerName: decodedOwnerName,
-      });
-      const searchQuery = new URLSearchParams({ projectId: 'piti-pass', location: 'us-central1' });
-      const response = await axios.post(
-        `${import.meta.env.VITE_API_URL}/query2?${searchQuery}`,
-        { query },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`,
-          },
-          timeout: 30000,
-        },
-      );
-
-      if (!response.data?.success || !Array.isArray(response.data.data)) {
-        throw new Error('The wallet service returned an unexpected response.');
-      }
-      setTransactions(response.data.data);
-    } catch (requestError: any) {
-      console.error('Error loading wallet account transactions:', requestError);
-      const status = requestError.response?.status;
-      const detail = requestError.response?.data?.error || requestError.message || 'Unknown error';
-      if (status === 401) setError('Authentication failed. Please log in again.');
-      else if (status === 403) setError('You do not have permission to access this wallet account.');
-      else if (requestError.code === 'ECONNABORTED' || status >= 500) setError('The wallet service could not be reached. No financial data is being shown.');
-      else setError(`Unable to load this wallet account: ${detail}`);
-      setTransactions([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentClinic?.pass_id, decodedOwnerName]);
-
-  useEffect(() => {
-    void fetchTransactions();
-  }, [fetchTransactions]);
-
   const filteredTransactions = useMemo(() => {
-    const startKey = startDate ? format(startDate, 'yyyy-MM-dd') : null;
-    const endKey = endDate ? format(endDate, 'yyyy-MM-dd') : null;
     const term = searchTerm.trim().toLowerCase();
 
     return transactions
       .filter((transaction) => {
         if (statusFilter !== 'all' && transaction.status !== statusFilter) return false;
-        const dateKey = getMyanmarWalletDateKey(transaction.createddate_myanmar);
-        if (startKey && (!dateKey || dateKey < startKey)) return false;
-        if (endKey && (!dateKey || dateKey > endKey)) return false;
         if (!term) return true;
         return [
           transaction.transactionNumber,
@@ -187,10 +126,12 @@ const WalletTransactionDetails: React.FC = () => {
         }
         return direction === 'asc' ? comparison : -comparison;
       });
-  }, [endDate, searchTerm, sortConfig, startDate, statusFilter, transactions]);
+  }, [searchTerm, sortConfig, statusFilter, transactions]);
 
   const summary = useMemo(() => summarizeWalletTransactions(filteredTransactions), [filteredTransactions]);
-  const currentBalance = parseWalletNumber(transactions[0]?.walletBalanceAfter);
+  const currentBalance = snapshot.data?.[0]?.balance ?? (
+    !customerId && snapshot.data?.length === 0 ? transactions[0]?.walletBalanceAfter : null
+  );
   const hasFilters = Boolean(searchTerm || statusFilter !== 'all' || startDate || endDate);
 
   const requestSort = (key: SortKey) => {
@@ -207,43 +148,8 @@ const WalletTransactionDetails: React.FC = () => {
     setEndDate(null);
   };
 
-  const exportToCSV = () => {
-    const headers = [
-      `Date (${MYANMAR_TIME_ZONE_LABEL})`,
-      'Transaction Number',
-      'Type',
-      'Direction',
-      'Amount (MMK)',
-      'Balance After (MMK)',
-      'Comment',
-      'Sender Name',
-      'Sender Phone',
-      'Recipient Name',
-      'Recipient Phone',
-    ];
-    const rows = filteredTransactions.map((transaction) => [
-      transaction.createddate_myanmar,
-      transaction.transactionNumber,
-      transaction.type,
-      transaction.status,
-      transaction.amount,
-      transaction.walletBalanceAfter,
-      transaction.comment,
-      transaction.senderName,
-      transaction.senderPhone,
-      transaction.recipientName,
-      transaction.recipientPhone,
-    ]);
-    const blob = new Blob([[headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${decodedOwnerName.replace(/[^a-z0-9_-]+/gi, '_')}_wallet_${format(new Date(), 'yyyy-MM-dd')}.csv`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-  };
+  const exportToExcel = () => writeFile(buildWalletLedgerWorkbook(filteredTransactions),
+    `wallet_history_${currentClinic?.code}_${customerId || 'customer'}_${fromDay || 'beginning'}_${toDay || 'latest'}.xlsx`);
 
   const sortLabel = (key: SortKey, label: string) => (
     <TableSortLabel
@@ -255,15 +161,11 @@ const WalletTransactionDetails: React.FC = () => {
     </TableSortLabel>
   );
 
-  if (loading && transactions.length === 0) {
-    return <Box sx={{ minHeight: 260, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box>;
-  }
-
   const summaryCards = [
     {
-      label: 'Current balance',
+      label: toDay ? 'Closing balance' : 'Current balance',
       value: formatMmk(currentBalance),
-      help: 'Latest recorded balance for this wallet',
+      help: `Customer wallet balance as of ${toDay || walletToday()} MMT`,
       icon: <AccountBalanceWalletRoundedIcon />,
       color: theme.palette.primary.main,
     },
@@ -302,8 +204,8 @@ const WalletTransactionDetails: React.FC = () => {
       }}
     >
       <Breadcrumbs separator={<NavigateNextRoundedIcon fontSize="small" />} aria-label="Wallet navigation" sx={{ mb: 1.25, '& .MuiBreadcrumbs-li': { fontSize: '0.78rem' } }}>
-        <Button component={RouterLink} to="/wallet" size="small" sx={{ minWidth: 0, px: 0, textTransform: 'none' }}>Wallet Accounts</Button>
-        <Typography sx={{ fontSize: '0.78rem', color: 'text.secondary' }}>{decodedOwnerName}</Typography>
+        <Button component={RouterLink} to={summaryPath} size="small" sx={{ minWidth: 0, px: 0, textTransform: 'none' }}>Customer Wallet Summary</Button>
+        <Typography sx={{ fontSize: '0.78rem', color: 'text.secondary' }}>{ownerLabel}</Typography>
       </Breadcrumbs>
 
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
@@ -313,25 +215,25 @@ const WalletTransactionDetails: React.FC = () => {
               <AccountBalanceWalletRoundedIcon />
             </Box>
             <Box>
-              <Typography component="h1" sx={{ fontSize: { xs: '1.15rem', sm: '1.35rem' }, fontWeight: 780, color: 'text.primary' }}>Wallet transactions: {decodedOwnerName}</Typography>
+              <Typography component="h1" sx={{ fontSize: { xs: '1.15rem', sm: '1.35rem' }, fontWeight: 780, color: 'text.primary' }}>Wallet transactions for {ownerLabel}</Typography>
               <Typography sx={{ mt: 0.2, fontSize: '0.76rem', color: 'text.secondary' }}>Account ledger · Times shown in {MYANMAR_TIME_ZONE_LABEL}</Typography>
             </Box>
             {currentClinic?.name && <Chip size="small" label={currentClinic.name} sx={{ ml: { sm: 1 }, bgcolor: alpha(theme.palette.primary.main, 0.08), color: 'primary.dark' }} />}
           </Box>
         </Box>
         <Stack direction="row" spacing={1}>
-          <Button variant="outlined" size="small" startIcon={loading ? <CircularProgress size={15} /> : <RefreshRoundedIcon />} onClick={() => void fetchTransactions()} disabled={loading} sx={{ textTransform: 'none' }}>Refresh</Button>
-          <Button variant="contained" size="small" startIcon={<FileDownloadRoundedIcon />} onClick={exportToCSV} disabled={filteredTransactions.length === 0} sx={{ textTransform: 'none', boxShadow: 'none' }}>Export CSV</Button>
+          <Button variant="outlined" size="small" startIcon={loading ? <CircularProgress size={15} /> : <RefreshRoundedIcon />} onClick={refresh} disabled={loading} sx={{ textTransform: 'none' }}>Refresh</Button>
+          <Button variant="contained" size="small" startIcon={<FileDownloadRoundedIcon />} onClick={exportToExcel} disabled={filteredTransactions.length === 0} sx={{ textTransform: 'none', boxShadow: 'none' }}>Export Excel</Button>
         </Stack>
       </Box>
 
-      {error && (
-        <Alert severity="error" sx={{ mt: 2 }} action={<Button color="inherit" size="small" onClick={() => void fetchTransactions()}>Retry</Button>}>
-          {error}
+      {(error || snapshot.error) && (
+        <Alert severity="error" sx={{ mt: 2 }} action={<Button color="inherit" size="small" onClick={refresh}>Retry</Button>}>
+          {error || snapshot.error}
         </Alert>
       )}
 
-      <Box sx={{ mt: 2.25, display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(4, minmax(0, 1fr))' }, gap: 1.25 }}>
+      {ledger.data && <Box sx={{ mt: 2.25, display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(4, minmax(0, 1fr))' }, gap: 1.25 }}>
         {summaryCards.map((card) => (
           <Box key={card.label} sx={{ p: 1.5, border: `1px solid ${alpha(theme.palette.divider, 0.9)}`, borderRadius: 2, bgcolor: alpha(card.color, isDarkMode ? 0.08 : 0.035), minWidth: 0 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
@@ -342,7 +244,7 @@ const WalletTransactionDetails: React.FC = () => {
             <Typography sx={{ mt: 0.35, fontSize: '0.68rem', color: 'text.secondary' }}>{card.help}</Typography>
           </Box>
         ))}
-      </Box>
+      </Box>}
 
       <LocalizationProvider dateAdapter={AdapterDateFns}>
         <Box sx={{ mt: 2, p: 1.5, border: `1px solid ${alpha(theme.palette.divider, 0.9)}`, borderRadius: 2, bgcolor: alpha(theme.palette.primary.main, isDarkMode ? 0.045 : 0.018) }}>
@@ -367,20 +269,22 @@ const WalletTransactionDetails: React.FC = () => {
                 <MenuItem value="OUT">Money out</MenuItem>
               </Select>
             </FormControl>
-            <DatePicker label="From date" value={startDate} onChange={setStartDate} maxDate={endDate || undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
-            <DatePicker label="To date" value={endDate} onChange={setEndDate} minDate={startDate || undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
+            <DatePicker label="From date" value={startDate} onChange={(date, context) => { if (!context.validationError) setStartDate(date); }} maxDate={endDate || undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
+            <DatePicker label="To date" value={endDate} onChange={(date, context) => { if (!context.validationError) setEndDate(date); }} minDate={startDate || undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
             {hasFilters && <Button size="small" startIcon={<FilterAltOffRoundedIcon />} onClick={resetFilters} sx={{ textTransform: 'none' }}>Clear filters</Button>}
           </Box>
         </Box>
       </LocalizationProvider>
 
+      {loading && <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>}
+      {ledger.data && <>
       <Box sx={{ mt: 1.5, mb: 0.75, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
         <Typography sx={{ fontSize: '0.74rem', color: 'text.secondary' }}>Showing {filteredTransactions.length.toLocaleString()} of {transactions.length.toLocaleString()} account entries</Typography>
         <Typography sx={{ fontSize: '0.68rem', color: 'text.secondary' }}>Amount is signed for this wallet · Balance is the balance after that entry</Typography>
       </Box>
 
       <TableContainer sx={{ maxHeight: '68vh', border: `1px solid ${alpha(theme.palette.divider, 0.95)}`, borderRadius: 1.75 }}>
-        <Table stickyHeader size="small" aria-label={`Wallet transactions for ${decodedOwnerName}`} sx={{ minWidth: 1280, '& .MuiTableCell-root': { borderColor: alpha(theme.palette.divider, 0.82), px: 1.5, py: 1.05 }, '& .MuiTableCell-head': { bgcolor: isDarkMode ? theme.palette.background.paper : '#F2F5F9', fontSize: '0.67rem', fontWeight: 750, color: 'text.secondary', textTransform: 'uppercase', letterSpacing: '0.025em', whiteSpace: 'nowrap' }, '& .MuiTableRow-root:hover': { bgcolor: alpha(theme.palette.primary.main, 0.035) } }}>
+        <Table stickyHeader size="small" aria-label={`Wallet transactions for ${ownerLabel}`} sx={{ minWidth: 1280, '& .MuiTableCell-root': { borderColor: alpha(theme.palette.divider, 0.82), px: 1.5, py: 1.05 }, '& .MuiTableCell-head': { bgcolor: isDarkMode ? theme.palette.background.paper : '#F2F5F9', fontSize: '0.67rem', fontWeight: 750, color: 'text.secondary', textTransform: 'uppercase', letterSpacing: '0.025em', whiteSpace: 'nowrap' }, '& .MuiTableRow-root:hover': { bgcolor: alpha(theme.palette.primary.main, 0.035) } }}>
           <TableHead>
             <TableRow>
               <TableCell>{sortLabel('createddate_myanmar', `Date · ${MYANMAR_TIME_ZONE_LABEL}`)}</TableCell>
@@ -395,10 +299,10 @@ const WalletTransactionDetails: React.FC = () => {
             </TableRow>
           </TableHead>
           <TableBody>
-            {filteredTransactions.length > 0 ? filteredTransactions.map((transaction, index) => {
+            {filteredTransactions.length > 0 ? filteredTransactions.map((transaction) => {
               const isIncoming = transaction.status === 'IN';
               return (
-                <TableRow key={`${transaction.transactionNumber}:${transaction.status}:${index}`}>
+                <TableRow key={transaction.entryId}>
                   <TableCell>
                     <Typography sx={{ fontSize: '0.78rem', fontWeight: 650, whiteSpace: 'nowrap' }}>{formatMyanmarWalletDateTime(transaction.createddate_myanmar)}</Typography>
                     <Typography sx={{ mt: 0.1, fontSize: '0.63rem', color: 'text.secondary' }}>{MYANMAR_TIME_ZONE_LABEL}</Typography>
@@ -418,7 +322,7 @@ const WalletTransactionDetails: React.FC = () => {
                 <TableCell colSpan={9} align="center">
                   <Box sx={{ py: 6 }}>
                     <ReceiptLongRoundedIcon sx={{ fontSize: 34, color: 'text.disabled' }} />
-                    <Typography sx={{ mt: 1, fontWeight: 700 }}>{transactions.length ? 'No transactions match these filters' : `No transactions found for ${decodedOwnerName}`}</Typography>
+                    <Typography sx={{ mt: 1, fontWeight: 700 }}>{transactions.length ? 'No transactions match these filters' : `No transactions found for ${ownerLabel}`}</Typography>
                     <Typography sx={{ mt: 0.4, fontSize: '0.76rem', color: 'text.secondary' }}>{transactions.length ? 'Clear or adjust the filters to see more activity.' : 'This account has no wallet ledger entries for the selected clinic.'}</Typography>
                     {transactions.length > 0 && <Button size="small" onClick={resetFilters} sx={{ mt: 1.25, textTransform: 'none' }}>Clear filters</Button>}
                   </Box>
@@ -428,6 +332,7 @@ const WalletTransactionDetails: React.FC = () => {
           </TableBody>
         </Table>
       </TableContainer>
+      </>}
     </Paper>
   );
 };
