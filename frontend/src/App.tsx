@@ -2147,6 +2147,7 @@ const AppContent = () => {
               <Route path="/top-treatment-report/treatment-details" element={<TreatmentDetailsReport />} />
               <Route path="/transactions" element={<Transaction />} />
               <Route path="/wallet" element={<Wallet />} />
+              <Route path="/wallet/clinic/:clinicWalletId" element={<WalletTransactionDetails />} />
               <Route path="/wallet-transactions/:ownerName" element={<WalletTransactionDetails />} />
               {/* <Route path="/mysql-connector" element={<MySQLConnector />} /> */}{/* Removed mysql connector */}
               <Route path="*" element={<Navigate to="/dashboard" replace />} />

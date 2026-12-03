@@ -31,26 +31,58 @@ export interface CustomerWalletBalance {
   needsReview: boolean;
 }
 
+export interface ClinicWalletBalance {
+  accountId: string;
+  name: string;
+  balance: number | null;
+}
+
+export interface WalletBalanceOverview {
+  customerLiability: number | null;
+  clinicBalance: number | null;
+  totalBalance: number | null;
+  otherWalletCount: number;
+  otherBalance: number | null;
+  clinicWallets: ClinicWalletBalance[];
+}
+
+export interface WalletBalanceReport extends WalletBalanceOverview {
+  customers: CustomerWalletBalance[];
+}
+
 interface WalletFilter {
   fromDay?: string;
   toDay?: string;
   customerId?: string;
   ownerName?: string;
+  clinicWalletId?: string;
 }
 
-const ledgerQuery = `query WalletLedger($clinicId: String!, $fromDay: String, $toDay: String, $customerId: String, $ownerName: String) {
-  rows: biWalletLedger(clinicId: $clinicId, fromDay: $fromDay, toDay: $toDay, customerId: $customerId, ownerName: $ownerName) {
+const ledgerQuery = `query WalletLedger($clinicId: String!, $fromDay: String, $toDay: String, $customerId: String, $ownerName: String, $clinicWalletId: String) {
+  result: biWalletLedger(clinicId: $clinicId, fromDay: $fromDay, toDay: $toDay, customerId: $customerId, ownerName: $ownerName, clinicWalletId: $clinicWalletId) {
     entryId transactionNumber type status amount: balance comment walletBalanceAfter
     mainAccountID walletAccount: mainAccountName senderName senderPhone recipientName recipientPhone createddate_myanmar
   }
 }`;
 const summaryQuery = `query CustomerWalletSummary($clinicId: String!, $toDay: String!, $customerId: String, $ownerName: String) {
-  rows: biCustomerWalletSummary(clinicId: $clinicId, toDay: $toDay, customerId: $customerId, ownerName: $ownerName) {
-    customerId name phoneNumber balance transactionCount lastActivity needsReview
+  result: biCustomerWalletSummary(clinicId: $clinicId, toDay: $toDay, customerId: $customerId, ownerName: $ownerName) {
+    name balance
   }
 }`;
 
-function useWalletRows<T>(query: string, { fromDay, toDay, customerId, ownerName }: WalletFilter) {
+const clinicBalancesQuery = `query ClinicWalletBalance($clinicId: String!, $toDay: String!, $clinicWalletId: String!) {
+  result: biClinicWalletBalances(clinicId: $clinicId, toDay: $toDay, clinicWalletId: $clinicWalletId) { name balance }
+}`;
+
+const balanceReportQuery = `query WalletBalanceReport($clinicId: String!, $toDay: String!) {
+  result: biWalletBalanceReport(clinicId: $clinicId, toDay: $toDay) {
+    customerLiability clinicBalance totalBalance otherWalletCount otherBalance
+    clinicWallets { accountId name balance }
+    customers { customerId name phoneNumber balance transactionCount lastActivity needsReview }
+  }
+}`;
+
+function useWalletQuery<T>(query: string, { fromDay, toDay, customerId, ownerName, clinicWalletId }: WalletFilter) {
   const { currentClinic } = useClinic();
   const { getAccessToken } = useAuth();
   const clinicId = currentClinic?.id;
@@ -58,15 +90,16 @@ function useWalletRows<T>(query: string, { fromDay, toDay, customerId, ownerName
     if (!clinicId) throw new Error('Select a clinic.');
     const accessToken = await getAccessToken();
     if (!accessToken) throw new Error('Your session has expired. Please sign in again.');
-    const data = await postApicoreGraphql<{ rows: T[] }>({
-      query, variables: { clinicId, fromDay, toDay, customerId, ownerName }, accessToken, signal,
+    const data = await postApicoreGraphql<{ result: T }>({
+      query, variables: { clinicId, fromDay, toDay, customerId, ownerName, clinicWalletId }, accessToken, signal,
     });
-    if (!Array.isArray(data.rows)) throw new Error('The wallet report could not be loaded.');
-    return data.rows;
-  }, [clinicId, getAccessToken, query, fromDay, toDay, customerId, ownerName]);
+    if (data.result == null) throw new Error('The wallet report could not be loaded.');
+    return data.result;
+  }, [clinicId, getAccessToken, query, fromDay, toDay, customerId, ownerName, clinicWalletId]);
   return useReportSection(load);
 }
 
-export const useWalletLedger = (filter: WalletFilter) => useWalletRows<WalletEntry>(ledgerQuery, filter);
-export const useCustomerWalletSummary = (filter: WalletFilter & { toDay: string }) =>
-  useWalletRows<CustomerWalletBalance>(summaryQuery, filter);
+export const useWalletLedger = (filter: WalletFilter) => useWalletQuery<WalletEntry[]>(ledgerQuery, filter);
+export const useWalletHistoryBalance = (filter: WalletFilter & { toDay: string }) =>
+  useWalletQuery<Pick<CustomerWalletBalance, 'name' | 'balance'>[]>(filter.clinicWalletId ? clinicBalancesQuery : summaryQuery, filter);
+export const useWalletBalanceReport = (toDay: string) => useWalletQuery<WalletBalanceReport>(balanceReportQuery, { toDay });

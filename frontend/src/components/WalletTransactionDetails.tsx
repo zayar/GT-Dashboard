@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Box,
@@ -20,6 +20,7 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   TableSortLabel,
   TextField,
@@ -38,7 +39,7 @@ import ReceiptLongRoundedIcon from '@mui/icons-material/ReceiptLongRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import { writeFile } from 'xlsx';
-import { useWalletLedger, useCustomerWalletSummary, type WalletEntry as Transaction } from '../hooks/useWalletReports';
+import { useWalletLedger, useWalletHistoryBalance, type WalletEntry as Transaction } from '../hooks/useWalletReports';
 import { buildWalletLedgerWorkbook } from '../utils/walletWorkbooks';
 import { parseISO } from 'date-fns';
 import { DatePicker, LocalizationProvider } from '@mui/x-date-pickers';
@@ -57,6 +58,7 @@ import {
 } from '../utils/walletTransactionReport';
 
 const NO_ENTRIES: Transaction[] = [];
+const CLINIC_HISTORY_PAGE_SIZE = 50;
 
 type SortKey = 'createddate_myanmar' | 'transactionNumber' | 'type' | 'status' | 'amount' | 'walletBalanceAfter';
 type SortDirection = 'asc' | 'desc';
@@ -69,11 +71,12 @@ const personCell = (name: string | null, phone: string | null) => (
 );
 
 const WalletTransactionDetails: React.FC = () => {
-  const { ownerName } = useParams<{ ownerName: string }>();
+  const { ownerName, clinicWalletId } = useParams<{ ownerName: string; clinicWalletId: string }>();
   const decodedOwnerName = ownerName || '';
   const [params] = useSearchParams();
-  const customerId = params.get('customer') || undefined;
-  const initialDay = params.get('asOf');
+  const customerId = clinicWalletId ? undefined : params.get('customer') || undefined;
+  const requestedDay = params.get('asOf');
+  const initialDay = clinicWalletId && requestedDay && requestedDay > walletToday() ? walletToday() : requestedDay;
   const summaryPath = initialDay ? '/wallet?' + new URLSearchParams({ asOf: initialDay }) : '/wallet';
   const { currentClinic } = useClinic();
   const theme = useTheme();
@@ -85,11 +88,11 @@ const WalletTransactionDetails: React.FC = () => {
   const [endDate, setEndDate] = useState<Date | null>(() => initialDay ? parseISO(initialDay) : null);
   const fromDay = walletFilterDay(startDate);
   const toDay = walletFilterDay(endDate);
-  const owner = customerId ? { customerId } : { ownerName: decodedOwnerName };
+  const owner = clinicWalletId ? { clinicWalletId } : customerId ? { customerId } : { ownerName: decodedOwnerName };
   const ledger = useWalletLedger({ ...owner, fromDay, toDay });
-  const snapshot = useCustomerWalletSummary({ ...owner, toDay: toDay || walletToday() });
+  const snapshot = useWalletHistoryBalance({ ...owner, toDay: toDay || walletToday() });
   const transactions = ledger.data ?? NO_ENTRIES;
-  const ownerLabel = snapshot.data?.[0]?.name || transactions[0]?.walletAccount || decodedOwnerName;
+  const ownerLabel = snapshot.data?.[0]?.name || transactions[0]?.walletAccount || decodedOwnerName || 'Clinic wallet';
   const { loading, error } = ledger;
   const refresh = () => { ledger.retry(); snapshot.retry(); };
   const [sortConfig, setSortConfig] = useState<{ key: SortKey; direction: SortDirection }>({
@@ -130,8 +133,14 @@ const WalletTransactionDetails: React.FC = () => {
 
   const summary = useMemo(() => summarizeWalletTransactions(filteredTransactions), [filteredTransactions]);
   const currentBalance = snapshot.data?.[0]?.balance ?? (
-    !customerId && snapshot.data?.length === 0 ? transactions[0]?.walletBalanceAfter : null
+    !clinicWalletId && !customerId && snapshot.data?.length === 0 ? transactions[0]?.walletBalanceAfter : null
   );
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [clinicWalletId, currentClinic?.id, searchTerm, statusFilter, fromDay, toDay, sortConfig]);
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(filteredTransactions.length / CLINIC_HISTORY_PAGE_SIZE) - 1));
+  const visibleTransactions = clinicWalletId
+    ? filteredTransactions.slice(currentPage * CLINIC_HISTORY_PAGE_SIZE, (currentPage + 1) * CLINIC_HISTORY_PAGE_SIZE)
+    : filteredTransactions;
   const hasFilters = Boolean(searchTerm || statusFilter !== 'all' || startDate || endDate);
 
   const requestSort = (key: SortKey) => {
@@ -149,7 +158,7 @@ const WalletTransactionDetails: React.FC = () => {
   };
 
   const exportToExcel = () => writeFile(buildWalletLedgerWorkbook(filteredTransactions),
-    `wallet_history_${currentClinic?.code}_${customerId || 'customer'}_${fromDay || 'beginning'}_${toDay || 'latest'}.xlsx`);
+    `wallet_history_${currentClinic?.code}_${clinicWalletId || customerId || 'customer'}_${fromDay || 'beginning'}_${toDay || 'latest'}.xlsx`);
 
   const sortLabel = (key: SortKey, label: string) => (
     <TableSortLabel
@@ -163,9 +172,9 @@ const WalletTransactionDetails: React.FC = () => {
 
   const summaryCards = [
     {
-      label: toDay ? 'Closing balance' : 'Current balance',
+      label: toDay && toDay < walletToday() ? 'Closing balance' : 'Current balance',
       value: formatMmk(currentBalance),
-      help: `Customer wallet balance as of ${toDay || walletToday()} MMT`,
+      help: `${clinicWalletId ? 'Clinic' : 'Customer'} wallet balance as of ${toDay || walletToday()} MMT`,
       icon: <AccountBalanceWalletRoundedIcon />,
       color: theme.palette.primary.main,
     },
@@ -270,7 +279,8 @@ const WalletTransactionDetails: React.FC = () => {
               </Select>
             </FormControl>
             <DatePicker label="From date" value={startDate} onChange={(date, context) => { if (!context.validationError) setStartDate(date); }} maxDate={endDate || undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
-            <DatePicker label="To date" value={endDate} onChange={(date, context) => { if (!context.validationError) setEndDate(date); }} minDate={startDate || undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
+            <DatePicker label="To date" value={endDate} onChange={(date, context) => { if (!context.validationError) setEndDate(date); }} minDate={startDate || undefined}
+              maxDate={clinicWalletId ? parseISO(walletToday()) : undefined} slotProps={{ textField: { size: 'small', sx: { width: { xs: '100%', sm: 155 } } } }} />
             {hasFilters && <Button size="small" startIcon={<FilterAltOffRoundedIcon />} onClick={resetFilters} sx={{ textTransform: 'none' }}>Clear filters</Button>}
           </Box>
         </Box>
@@ -299,7 +309,7 @@ const WalletTransactionDetails: React.FC = () => {
             </TableRow>
           </TableHead>
           <TableBody>
-            {filteredTransactions.length > 0 ? filteredTransactions.map((transaction) => {
+            {visibleTransactions.length > 0 ? visibleTransactions.map((transaction) => {
               const isIncoming = transaction.status === 'IN';
               return (
                 <TableRow key={transaction.entryId}>
@@ -332,6 +342,10 @@ const WalletTransactionDetails: React.FC = () => {
           </TableBody>
         </Table>
       </TableContainer>
+      {clinicWalletId && filteredTransactions.length > CLINIC_HISTORY_PAGE_SIZE && (
+        <TablePagination component="div" count={filteredTransactions.length} page={currentPage} rowsPerPage={CLINIC_HISTORY_PAGE_SIZE}
+          rowsPerPageOptions={[]} onPageChange={(_, nextPage) => setPage(nextPage)} />
+      )}
       </>}
     </Paper>
   );

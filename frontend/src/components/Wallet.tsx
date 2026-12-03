@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Paper,
   Table,
@@ -29,7 +29,8 @@ import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import { writeFile } from 'xlsx';
 import WalletReportSelector from './WalletReportSelector';
-import { useCustomerWalletSummary, type CustomerWalletBalance as WalletAccount } from '../hooks/useWalletReports';
+import WalletBalanceOverview from './WalletBalanceOverview';
+import { useWalletBalanceReport, type CustomerWalletBalance as WalletAccount } from '../hooks/useWalletReports';
 import { buildCustomerWalletWorkbook } from '../utils/walletWorkbooks';
 import { useClinic } from '../contexts/ClinicContext';
 import { Link as RouterLink, useSearchParams } from 'react-router-dom';
@@ -44,10 +45,15 @@ const NO_ACCOUNTS: WalletAccount[] = [];
 
 const Wallet: React.FC = () => {
   const [params, setParams] = useSearchParams();
-  const asOfDay = params.get('asOf') || walletToday();
-  const { data, loading, error, retry: handleRetry } = useCustomerWalletSummary({ toDay: asOfDay });
-  const walletAccounts = data ?? NO_ACCOUNTS;
+  const today = walletToday();
+  const requestedDay = params.get('asOf');
+  const asOfDay = requestedDay && requestedDay <= today ? requestedDay : today;
+  const { data, loading, error, updatedAt, retry: handleRetry } = useWalletBalanceReport(asOfDay);
+  const walletAccounts = data?.customers ?? NO_ACCOUNTS;
   const [searchTerm, setSearchTerm] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
+  const search = searchTerm.trim().toLowerCase();
+  const refreshedAt = updatedAt ? updatedAt.toLocaleString('en-GB', { timeZone: 'Asia/Yangon', dateStyle: 'medium', timeStyle: 'short' }) : null;
 
   // Sorting state
   const [sortConfig, setSortConfig] = useState<{
@@ -106,11 +112,10 @@ const Wallet: React.FC = () => {
     let filtered = [...walletAccounts];
     
     // Apply search filter
-    if (searchTerm) {
-      const term = searchTerm.toLowerCase();
+    if (search) {
       filtered = filtered.filter(account => 
-        account.name.toLowerCase().includes(term) ||
-        (account.phoneNumber || '').toLowerCase().includes(term)
+        account.name.toLowerCase().includes(search) ||
+        (account.phoneNumber || '').toLowerCase().includes(search)
       );
     }
     
@@ -122,7 +127,7 @@ const Wallet: React.FC = () => {
     }
     
     return filtered;
-  }, [walletAccounts, searchTerm, sortConfig]);
+  }, [walletAccounts, search, sortConfig]);
   
   const handleSearchClear = () => {
     setSearchTerm('');
@@ -133,13 +138,16 @@ const Wallet: React.FC = () => {
     return `/wallet-transactions/${encodeURIComponent(account.name)}?${query}`;
   };
 
-  const exportToExcel = () => writeFile(buildCustomerWalletWorkbook(filteredAccounts, asOfDay),
-    `customer_wallet_summary_${currentClinic?.code}_${asOfDay}.xlsx`);
+  const exportToExcel = () => {
+    if (!data || !currentClinic) return;
+    const book = buildCustomerWalletWorkbook(filteredAccounts, {
+      overview: data, clinic: currentClinic.name, asOfDay, refreshedAt, search: searchTerm.trim(),
+    });
+    writeFile(book, `customer_wallet_summary_${currentClinic.code}_${asOfDay}.xlsx`);
+  };
 
-  const accountSummary = useMemo(
-    () => summarizeWalletAccounts(filteredAccounts),
-    [filteredAccounts],
-  );
+  const accountSummary = useMemo(() => summarizeWalletAccounts(walletAccounts), [walletAccounts]);
+  const matchingSummary = useMemo(() => search ? summarizeWalletAccounts(filteredAccounts) : null, [search, filteredAccounts]);
 
   return (
     <Paper 
@@ -154,7 +162,7 @@ const Wallet: React.FC = () => {
       }}
     >
       <Typography 
-        component="h2" 
+        component="h1"
         variant="h6" 
         color={isDarkMode ? "primary.light" : "primary"} 
         gutterBottom
@@ -186,181 +194,50 @@ const Wallet: React.FC = () => {
           </Typography>
         )}
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: -2, mb: 2 }}>
-        Customer balances at the end of the selected Myanmar day. Today’s balances update as transactions arrive.
-      </Typography>
-      
-      {error && (
-        <Alert 
-          severity="error"
-          sx={{ 
-            mb: 2,
-            bgcolor: isDarkMode ? (
-              error 
-                ? alpha(theme.palette.warning.dark, 0.2) 
-                : alpha(theme.palette.info.dark, 0.2)
-            ) : undefined,
-            color: isDarkMode ? theme.palette.common.white : undefined,
-            '& .MuiAlert-icon': {
-              color: isDarkMode ? (
-                error 
-                  ? theme.palette.warning.light 
-                  : theme.palette.info.light
-              ) : undefined
-            }
-          }}
-          action={
-            error ? (
-              <Button 
-                color="inherit" 
-                size="small" 
-                onClick={handleRetry}
-                startIcon={<ReplayIcon />}
-                sx={{
-                  color: isDarkMode ? theme.palette.common.white : undefined,
-                  '&:hover': {
-                    bgcolor: isDarkMode ? alpha(theme.palette.common.white, 0.1) : undefined
-                  }
-                }}
-              >
-                Retry
-              </Button>
-            ) : undefined
-          }
-        >
-          {error}
-        </Alert>
-      )}
-      
-      {/* Search Field */}
-      <Box 
-        sx={{ 
-          display: 'flex', 
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          mb: 3,
-          flexWrap: 'wrap',
-          gap: 2
-        }}
-      >
+      <Stack direction={{ xs: 'column', sm: 'row' }} gap={1.5} useFlexGap flexWrap="wrap" sx={{ mb: 2 }}>
+        <WalletReportSelector />
+        <TextField type="date" size="small" label="Balance as of (MMT)" value={asOfDay}
+          inputProps={{ max: today }} InputLabelProps={{ shrink: true }}
+          onChange={event => {
+            if (event.target.validity.valid) setParams({ asOf: event.target.value || walletToday() }, { replace: true });
+          }} />
+        <Button variant="outlined" size="small" startIcon={<ReplayIcon />} onClick={handleRetry} disabled={loading}
+          sx={{ ml: { sm: 'auto' } }}>Refresh</Button>
+        <Button variant="outlined" size="small" startIcon={<FileDownloadIcon />} onClick={exportToExcel}
+          disabled={!data || !currentClinic}>Export Excel</Button>
+      </Stack>
+
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" onClick={handleRetry}>Retry</Button>}>{error}</Alert>}
+      {loading && <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress aria-label="Loading wallet balances" /></Box>}
+      {data && <>
+      <WalletBalanceOverview overview={data} asOfDay={asOfDay} refreshedAt={refreshedAt} onViewCustomers={() => searchInput.current?.focus()} />
+      <Typography component="h2" variant="h6" sx={{ mb: 0.5 }}>Customer balances</Typography>
+      <Stack direction="row" flexWrap="wrap" useFlexGap gap={2} sx={{ mb: 1.5 }}>
+        {[
+          ['Customers', accountSummary.totalAccounts], ['Customers with funds', accountSummary.fundedAccounts],
+          ['Zero-balance customers', accountSummary.zeroBalanceAccounts], ['Needs review', accountSummary.needsReviewAccounts],
+        ].map(([label, count]) => (
+          <Typography key={label} variant="caption" color="text.secondary">
+            {label} <Box component="strong" color="text.primary">{count.toLocaleString()}</Box>
+          </Typography>
+        ))}
+      </Stack>
+      <Stack direction="row" flexWrap="wrap" useFlexGap alignItems="center" gap={1.5} sx={{ mb: 1 }}>
         <TextField
-          variant="outlined"
-          placeholder="Search by name or phone..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
+          inputRef={searchInput} size="small" placeholder="Search by name or phone..." inputProps={{ 'aria-label': 'Search customers by name or phone' }}
+          value={searchTerm} onChange={event => setSearchTerm(event.target.value)} sx={{ width: { xs: '100%', sm: 300 } }}
           InputProps={{
-            startAdornment: (
-              <InputAdornment position="start">
-                <SearchIcon color={isDarkMode ? "primary" : undefined} />
-              </InputAdornment>
-            ),
-            endAdornment: searchTerm ? (
-              <InputAdornment position="end">
-                <IconButton
-                  size="small"
-                  onClick={handleSearchClear}
-                  edge="end"
-                  color={isDarkMode ? "primary" : undefined}
-                >
-                  <ClearIcon />
-                </IconButton>
-              </InputAdornment>
-            ) : null,
-          }}
-          size="small"
-          sx={{
-            width: { xs: '100%', sm: '300px' },
-            '& .MuiOutlinedInput-root': {
-              '& fieldset': {
-                borderColor: isDarkMode ? alpha(theme.palette.primary.main, 0.3) : undefined,
-              },
-              '&:hover fieldset': {
-                borderColor: isDarkMode ? alpha(theme.palette.primary.main, 0.5) : undefined,
-              },
-              '&.Mui-focused fieldset': {
-                borderColor: isDarkMode ? theme.palette.primary.main : undefined,
-              },
-            },
-            '& .MuiInputBase-input': {
-              color: isDarkMode ? theme.palette.common.white : undefined,
-            },
+            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+            endAdornment: searchTerm ? <InputAdornment position="end"><IconButton size="small" aria-label="Clear customer search"
+              onClick={handleSearchClear}><ClearIcon fontSize="small" /></IconButton></InputAdornment> : null,
           }}
         />
-        
-        <TextField type="date" size="small" label="Balance as of (MMT)" value={asOfDay}
-          inputProps={{ max: walletToday() }} InputLabelProps={{ shrink: true }}
-          onChange={event => setParams({ asOf: event.target.value || walletToday() }, { replace: true })} />
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ width: { xs: '100%', sm: 'auto' } }}>
-          <Button variant="outlined" size="small" startIcon={<ReplayIcon />} onClick={handleRetry} disabled={loading}>
-            Refresh
-          </Button>
-          <WalletReportSelector />
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<FileDownloadIcon />}
-            onClick={exportToExcel}
-            disabled={filteredAccounts.length === 0}
-            sx={{
-              color: isDarkMode ? theme.palette.primary.light : theme.palette.primary.main,
-              borderColor: isDarkMode ? alpha(theme.palette.primary.light, 0.5) : undefined,
-              '&:hover': {
-                backgroundColor: isDarkMode ? alpha(theme.palette.primary.main, 0.1) : undefined,
-                borderColor: isDarkMode ? theme.palette.primary.light : undefined
-              }
-            }}
-          >
-            Export Excel
-          </Button>
-        </Stack>
-      </Box>
+        <Typography variant="body2" color="text.secondary">Showing {filteredAccounts.length} of {walletAccounts.length} customers</Typography>
+        {matchingSummary && <Typography variant="body2" role="status">
+          Matching customers subtotal <strong>{formatMmk(matchingSummary.invalidBalanceAccounts ? null : matchingSummary.totalBalance)}</strong>
+        </Typography>}
+      </Stack>
 
-      {loading && <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>}
-      {data && <>
-      <Box
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', lg: 'repeat(5, 1fr)' },
-          gap: 1.5,
-          mb: 2,
-        }}
-      >
-        {[
-          { label: searchTerm ? 'Customer wallet liability (filtered)' : 'Customer wallet liability', value: formatMmk(accountSummary.invalidBalanceAccounts ? null : accountSummary.totalBalance), color: theme.palette.primary.main },
-          { label: 'Customers', value: accountSummary.totalAccounts.toLocaleString() },
-          { label: 'Customers with funds', value: accountSummary.fundedAccounts.toLocaleString(), color: theme.palette.success.main },
-          { label: 'Zero-balance customers', value: accountSummary.zeroBalanceAccounts.toLocaleString(), color: theme.palette.text.secondary },
-          { label: 'Needs review', value: accountSummary.needsReviewAccounts.toLocaleString(), color: theme.palette.warning.main },
-        ].map(card => (
-          <Paper
-            key={card.label}
-            variant="outlined"
-            sx={{ p: 1.5, bgcolor: 'transparent', borderColor: alpha(theme.palette.divider, 0.6) }}
-          >
-            <Typography variant="caption" color="text.secondary">{card.label}</Typography>
-            <Typography variant="h6" sx={{ fontWeight: 700, color: card.color || 'text.primary' }}>
-              {card.value}
-            </Typography>
-          </Paper>
-        ))}
-      </Box>
-
-      {accountSummary.invalidBalanceAccounts > 0 && (
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          {accountSummary.invalidBalanceAccounts} customers have an unknown balance. The total is unavailable.
-        </Alert>
-      )}
-      
-      <Box sx={{ mb: 1 }}>
-        <Typography 
-          variant="body2" 
-          color={isDarkMode ? "rgba(255,255,255,0.7)" : "text.secondary"}
-          sx={{ fontStyle: 'italic' }}
-        >
-          Showing {filteredAccounts.length} of {walletAccounts.length} customers
-        </Typography>
-      </Box>
-      
       <TableContainer 
         sx={{ 
           maxHeight: '70vh',
