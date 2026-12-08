@@ -33,6 +33,7 @@ import CustomersBySalesperson from './components/CustomersBySalesperson';
 import ServiceBehaviorReport from './components/ServiceBehaviorReport';
 import ServiceDetails from './components/ServiceDetails';
 import ServicesTable from './components/ServicesTable';
+import CatalogDirectory from './components/CatalogDirectory';
 import Sidebar from './components/Sidebar';
 import TherapistDetails from './components/TherapistDetails';
 import TherapistList from './components/TherapistList';
@@ -2131,6 +2132,8 @@ const AppContent = () => {
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/customers" element={<CustomersTable />} />
               <Route path="/services" element={<ServicesTable />} />
+              <Route path="/products" element={<CatalogDirectory key="products" kind="products" />} />
+              <Route path="/packages" element={<CatalogDirectory key="packages" kind="packages" />} />
               <Route path="/therapists" element={<TherapistList />} />
               <Route path="/therapists/:name" element={<TherapistDetails />} />
               <Route path="/helpers" element={<HelperList />} />

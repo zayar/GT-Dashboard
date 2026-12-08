@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import axios from 'axios';
 import {
   Avatar,
   Box,
@@ -34,40 +33,10 @@ import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import StarRoundedIcon from '@mui/icons-material/StarRounded';
 import TrendingDownRoundedIcon from '@mui/icons-material/TrendingDownRounded';
 import TrendingUpRoundedIcon from '@mui/icons-material/TrendingUpRounded';
+import { useTherapistProfile, type TherapistCustomerMonth, type TherapistServiceRecord } from '../hooks/useTherapistReports';
 
-interface ServiceByMonth {
-  service_name: string;
-  month: string;
-  count: number;
-}
-
-interface CustomerVisit {
-  customer_name: string;
-  customer_phone?: string;
-  month: string;
-  visit_count: number;
-}
-
-interface ServiceRecord {
-  checkin_time: string;
-  checkin_timestamp: number;
-  service_date: string;
-  month: string;
-  service: string;
-  customer_name: string;
-  customer_phone?: string;
-}
-
-interface TherapistProfile {
-  name: string;
-  image?: string;
-  total_services: number;
-  total_active_days: number;
-  unique_customers: number;
-  first_service_date: string;
-  last_service_date: string;
-  servicesByMonth: ServiceByMonth[];
-}
+const noVisits: TherapistCustomerMonth[] = [];
+const noRecords: TherapistServiceRecord[] = [];
 
 interface ServiceSummary {
   name: string;
@@ -176,16 +145,13 @@ const getInitials = (name: string): string =>
 const TherapistDetails: React.FC = (): JSX.Element => {
   const navigate = useNavigate();
   const { name } = useParams<{ name: string }>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { data: therapistData, loading, error, retry } = useTherapistProfile(name);
+  const customerVisits = therapistData?.customersByMonth ?? noVisits;
+  const serviceRecords = therapistData?.serviceRecords ?? noRecords;
   const [imageError, setImageError] = useState(false);
-  const [therapistData, setTherapistData] = useState<TherapistProfile | null>(null);
-  const [customerVisits, setCustomerVisits] = useState<CustomerVisit[]>([]);
-  const [serviceRecords, setServiceRecords] = useState<ServiceRecord[]>([]);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear().toString());
-  const [years, setYears] = useState<string[]>([]);
+  const [yearPreference, setSelectedYear] = useState('');
+  const [monthPreference, setSelectedMonth] = useState('');
   const [selectedTab, setSelectedTab] = useState(0);
-  const [selectedMonth, setSelectedMonth] = useState('');
   const [serviceSearch, setServiceSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [activitySearch, setActivitySearch] = useState('');
@@ -193,159 +159,18 @@ const TherapistDetails: React.FC = (): JSX.Element => {
   const recordsPerPage = 15;
 
   const handleBack = useCallback(() => navigate(-1), [navigate]);
+  const years = useMemo(() => {
+    const activeYears = new Set([
+      ...(therapistData?.servicesByMonth ?? []).map(item => item.month.slice(0, 4)),
+      ...customerVisits.map(item => item.month.slice(0, 4)),
+    ]);
+    return activeYears.size
+      ? [...activeYears].sort((a, b) => b.localeCompare(a))
+      : [new Date().getFullYear().toString()];
+  }, [customerVisits, therapistData]);
+  const selectedYear = years.includes(yearPreference) ? yearPreference : years[0];
 
-  useEffect(() => {
-    const fetchTherapistData = async () => {
-      if (!name) {
-        setError('Employee name is required');
-        setLoading(false);
-        return;
-      }
-
-      try {
-        setLoading(true);
-        setError('');
-        const decodedTherapistName = decodeURIComponent(name);
-        const safeTherapistName = decodedTherapistName.replace(/'/g, "''");
-
-        const profileQuery = `
-WITH TherapistStats AS (
-  SELECT
-    PractitionerName,
-    ARRAY_AGG(
-      NULLIF(PractitionerImage, '')
-      IGNORE NULLS
-      ORDER BY CheckInTime DESC
-      LIMIT 1
-    )[SAFE_OFFSET(0)] AS PractitionerImage,
-    COUNT(*) AS total_services,
-    COUNT(DISTINCT DATE(CheckInTime, 'Asia/Yangon')) AS total_active_days,
-    COUNT(DISTINCT COALESCE(NULLIF(CustomerPhoneNumber, ''), NULLIF(CustomerName, ''))) AS unique_customers,
-    MIN(CheckInTime) AS first_service_date,
-    MAX(CheckInTime) AS last_service_date
-  FROM great_time.MainDataView
-  WHERE PractitionerName = '${safeTherapistName}'
-  GROUP BY PractitionerName
-)
-SELECT
-  PractitionerName AS name,
-  PractitionerImage AS image,
-  total_services,
-  total_active_days,
-  unique_customers,
-  FORMAT_TIMESTAMP('%d %b, %Y', first_service_date, 'Asia/Yangon') AS first_service_date,
-  FORMAT_TIMESTAMP('%d %b, %Y', last_service_date, 'Asia/Yangon') AS last_service_date
-FROM TherapistStats;`;
-
-        const dataQuery = `
-WITH ServicesByMonth AS (
-  SELECT
-    ServiceName AS service_name,
-    FORMAT_DATE('%Y-%m', DATE(CheckInTime, 'Asia/Yangon')) AS month,
-    COUNT(*) AS count
-  FROM great_time.MainDataView
-  WHERE PractitionerName = '${safeTherapistName}'
-  GROUP BY ServiceName, month
-),
-CustomersByMonth AS (
-  SELECT
-    CustomerName AS customer_name,
-    CustomerPhoneNumber AS customer_phone,
-    FORMAT_DATE('%Y-%m', DATE(CheckInTime, 'Asia/Yangon')) AS month,
-    COUNT(*) AS visit_count
-  FROM great_time.MainDataView
-  WHERE PractitionerName = '${safeTherapistName}'
-  GROUP BY CustomerName, customer_phone, month
-),
-ServiceRecords AS (
-  SELECT
-    FORMAT_TIMESTAMP('%d %b, %Y %I:%M %p', CheckInTime, 'Asia/Yangon') AS checkin_time,
-    UNIX_SECONDS(CheckInTime) AS checkin_timestamp,
-    FORMAT_DATE('%Y-%m-%d', DATE(CheckInTime, 'Asia/Yangon')) AS service_date,
-    FORMAT_DATE('%Y-%m', DATE(CheckInTime, 'Asia/Yangon')) AS month,
-    ServiceName AS service,
-    CustomerName AS customer_name,
-    CustomerPhoneNumber AS customer_phone
-  FROM great_time.MainDataView
-  WHERE PractitionerName = '${safeTherapistName}'
-  ORDER BY CheckInTime DESC
-)
-SELECT
-  ARRAY(SELECT AS STRUCT * FROM ServicesByMonth ORDER BY month DESC, count DESC) AS servicesByMonth,
-  ARRAY(SELECT AS STRUCT * FROM CustomersByMonth ORDER BY month DESC, visit_count DESC) AS customersByMonth,
-  ARRAY(SELECT AS STRUCT * FROM ServiceRecords) AS serviceRecords;`;
-
-        const requestConfig = {
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`,
-          },
-          timeout: 15000,
-        };
-
-        const [profileResponse, dataResponse] = await Promise.all([
-          axios.post(`${import.meta.env.VITE_API_URL}/query`, { query: profileQuery }, requestConfig),
-          axios.post(`${import.meta.env.VITE_API_URL}/query`, { query: dataQuery }, requestConfig),
-        ]);
-
-        if (!profileResponse.data.success || !profileResponse.data.data?.[0]) {
-          throw new Error('Employee profile not found');
-        }
-        if (!dataResponse.data.success || !dataResponse.data.data?.[0]) {
-          throw new Error(dataResponse.data.error || 'Failed to fetch employee activity');
-        }
-
-        const profile = profileResponse.data.data[0];
-        const result = dataResponse.data.data[0];
-        const fetchedServices = (result.servicesByMonth || []) as ServiceByMonth[];
-        const fetchedCustomers = (result.customersByMonth || []) as CustomerVisit[];
-        const fetchedRecords = (result.serviceRecords || []) as ServiceRecord[];
-
-        setTherapistData({
-          ...profile,
-          total_services: Number(profile.total_services || 0),
-          total_active_days: Number(profile.total_active_days || 0),
-          unique_customers: Number(profile.unique_customers || 0),
-          servicesByMonth: fetchedServices,
-        });
-        setCustomerVisits(fetchedCustomers);
-        setServiceRecords(fetchedRecords);
-
-        const availableYears = Array.from(
-          new Set([
-            ...fetchedServices.map((item) => item.month.split('-')[0]),
-            ...fetchedCustomers.map((item) => item.month.split('-')[0]),
-          ]),
-        ).sort((a, b) => b.localeCompare(a));
-        setYears(availableYears);
-        setSelectedYear((current) =>
-          availableYears.includes(current) ? current : availableYears[0] || current,
-        );
-
-        const availableMonths = Array.from(new Set(fetchedRecords.map((record) => record.month))).sort(
-          (a, b) => b.localeCompare(a),
-        );
-        setSelectedMonth((current) =>
-          availableMonths.includes(current) ? current : availableMonths[0] || '',
-        );
-      } catch (requestError: any) {
-        console.error('Error fetching employee data:', requestError);
-        setError(
-          requestError.response?.data?.error ||
-            requestError.message ||
-            'Failed to fetch employee data',
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchTherapistData();
-  }, [name]);
-
-  useEffect(() => {
-    setRecordsPage(0);
-  }, [selectedMonth, activitySearch]);
+  useEffect(() => { setImageError(false); }, [therapistData]);
 
   const selectedYearServices = useMemo(
     () =>
@@ -400,7 +225,7 @@ SELECT
         const existing = rows.get(key) || {
           key,
           name: visit.customer_name,
-          phone: visit.customer_phone,
+          phone: visit.customer_phone ?? undefined,
           total: 0,
           months: {},
         };
@@ -469,6 +294,10 @@ SELECT
     [serviceRecords],
   );
 
+  const selectedMonth = availableRecordMonths.includes(monthPreference) ? monthPreference : availableRecordMonths[0] ?? '';
+
+  useEffect(() => { setRecordsPage(0); }, [selectedMonth, activitySearch]);
+
   const filteredServiceRecords = useMemo(() => {
     const query = activitySearch.trim().toLowerCase();
     return serviceRecords.filter(
@@ -509,11 +338,12 @@ SELECT
       >
         <Box sx={{ maxWidth: 520, textAlign: 'center' }}>
           <Typography sx={{ color: error ? 'error.main' : 'var(--text-primary)', fontWeight: 700 }}>
-            {error || 'No employee data found'}
+            {error || 'Therapist profile not found for the selected branch.'}
           </Typography>
           <Button onClick={handleBack} startIcon={<ArrowBackIcon />} sx={{ mt: 2 }}>
-            Back to employees
+            Back
           </Button>
+          {error && <Button onClick={retry} sx={{ mt: 2 }}>Retry</Button>}
         </Box>
       </Box>
     );
@@ -612,7 +442,7 @@ SELECT
         <Grid container spacing={2.5} alignItems="center">
           <Grid item xs={12} sm="auto">
             <Avatar
-              src={!imageError ? therapistData.image : undefined}
+              src={imageError ? undefined : therapistData.image ?? undefined}
               alt={therapistData.name}
               imgProps={{ onError: () => setImageError(true) }}
               sx={{
@@ -650,7 +480,7 @@ SELECT
               <Chip
                 size="small"
                 icon={<AccessTimeRoundedIcon />}
-                label={`Latest activity ${therapistData.last_service_date}`}
+                label={therapistData.last_service_date ? `Latest activity ${therapistData.last_service_date}` : 'No activity recorded'}
                 sx={{
                   mt: 1,
                   color: 'var(--primary)',
@@ -687,9 +517,11 @@ SELECT
                 </strong>{' '}
                 lifetime customers
               </Typography>
-              <Typography variant="body2" sx={{ color: 'var(--text-secondary)' }}>
-                First activity {therapistData.first_service_date}
-              </Typography>
+              {therapistData.first_service_date && (
+                <Typography variant="body2" sx={{ color: 'var(--text-secondary)' }}>
+                  First activity {therapistData.first_service_date}
+                </Typography>
+              )}
             </Box>
           </Grid>
         </Grid>
@@ -1347,10 +1179,14 @@ SELECT
               <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: 1 }}>
                 <Select
                   value={selectedMonth}
+                  disabled={!availableRecordMonths.length}
+                  displayEmpty
+                  aria-label="Activity month"
                   onChange={(event) => setSelectedMonth(event.target.value)}
                   size="small"
                   sx={{ minWidth: 170 }}
                 >
+                  {!availableRecordMonths.length && <MenuItem value="">No activity</MenuItem>}
                   {availableRecordMonths.map((month) => (
                     <MenuItem key={month} value={month}>
                       {getMonthLabel(month, true)}

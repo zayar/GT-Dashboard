@@ -187,6 +187,8 @@ const Sidebar: React.FC<SidebarProps> = ({ onLogout }) => {
     },
     { id: 'customers', label: 'Customers', icon: 'fas fa-users', path: '/customers' },
     { id: 'services', label: 'Services', icon: 'fas fa-spa', path: '/services' },
+    { id: 'products', label: 'Products', icon: 'fas fa-box', path: '/products' },
+    { id: 'packages', label: 'Packages', icon: 'fas fa-boxes-stacked', path: '/packages' },
     {
       id: 'therapists',
       label: 'Therapists',

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Box,
   Table,
@@ -16,110 +16,72 @@ import {
   Avatar,
   Tooltip
 } from '@mui/material';
-import { Search as SearchIcon, Refresh as RefreshIcon } from '@mui/icons-material';
+import { FileDownload as FileDownloadIcon, Search as SearchIcon, Refresh as RefreshIcon } from '@mui/icons-material';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { writeFile } from 'xlsx';
 import { useClinic } from '../contexts/ClinicContext';
+import { useReportSection } from '../hooks/useReportSection';
 import DirectoryPageHeader from './DirectoryPageHeader';
 import { buildServiceDirectoryQuery } from '../utils/directoryQueries';
+import { formatCurrencyAmount, getCurrency } from '../utils/currency';
+import { buildCatalogWorkbook } from '../utils/reportWorkbooks';
 
 interface Service {
-  id?: string;
+  id: string;
   name: string;
   description: string;
-  duration: string;
+  duration: number | null;
   price: number;
   count: number;
-  image?: string;
+  image: string | null;
 }
 
+const worksheetColumns = [
+  { label: 'Service', width: 35 },
+  { label: 'Description', width: 56 },
+  { label: 'Duration (min)', width: 18 },
+  { label: 'Price', width: 16 },
+  { label: 'Usage Count', width: 16 },
+];
+
 const ServicesTable: React.FC = () => {
-  const [services, setServices] = useState<Service[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
   const rowsPerPage = 10;
   const navigate = useNavigate();
   const { currentClinic } = useClinic();
-  const requestId = useRef(0);
-
-  const fetchServices = async () => {
-    if (!currentClinic) return;
-    const currentRequestId = ++requestId.current;
-
-    setLoading(true);
-    setError(null);
-    try {
-      const query = buildServiceDirectoryQuery(currentClinic);
-
-      const response = await axios.post(`${import.meta.env.VITE_API_URL}/query`,
-        { query },
-        {
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          timeout: 15000
-        }
-      );
-
-      if (currentRequestId !== requestId.current) return;
-      if (!response.data?.success) {
-        throw new Error(response.data?.message || response.data?.error || 'Failed to fetch services');
-      }
-
-      if (response.data && response.data.data && response.data.data.length > 0) {
-        // Map API response to Service interface
-        const formattedServices = response.data.data.map((service: any, index: number) => ({
-          id: service.id || index.toString(),
-          name: service.name || 'Unknown Service',
-          description: service.description || 'No description available',
-          duration: service.duration || 'N/A',
-          price: service.price || 0,
-          count: service.count || 0,
-          image: service.image || null
-        }));
-        setServices(formattedServices);
-      } else {
-        setServices([]);
-        console.log('No service data returned:', response.data);
-      }
-    } catch (err: any) {
-      if (currentRequestId !== requestId.current) return;
-      console.error('Error fetching services:', err);
-      let errorMessage = 'Failed to fetch services. Please try again.';
-
-      if (err.response) {
-        // The request was made and the server responded with a status code
-        // that falls out of the range of 2xx
-        console.error('Error response:', err.response.data);
-        console.error('Status code:', err.response.status);
-        errorMessage = `Server error (${err.response.status}): ${err.response.data?.error || 'Unknown error'}`;
-      } else if (err.request) {
-        // The request was made but no response was received
-        console.error('No response received:', err.request);
-        errorMessage = 'No response from server. Please check if the backend is running.';
-      } else {
-        // Something happened in setting up the request that triggered an Error
-        console.error('Request setup error:', err.message);
-        errorMessage = `Request error: ${err.message}`;
-      }
-
-      setError(errorMessage);
-    } finally {
-      if (currentRequestId === requestId.current) setLoading(false);
+  const clinicId = currentClinic?.id;
+  const clinicCode = currentClinic?.code;
+  const load = useCallback(async (signal: AbortSignal): Promise<Service[]> => {
+    if (!clinicId || !clinicCode) return [];
+    const query = buildServiceDirectoryQuery({ id: clinicId, code: clinicCode });
+    const { data } = await axios.post(`${import.meta.env.VITE_API_URL}/query`, { query }, { signal, timeout: 15000 });
+    if (!data.success || !Array.isArray(data.data)) {
+      throw new Error(data.message || data.error || 'Failed to fetch services.');
     }
-  };
+    return data.data.map((service: {
+      id: string; name: string; description: string | null; duration: string | number | null;
+      price: number | string | null; count: number | string; image: string | null;
+    }) => ({
+      id: service.id,
+      name: service.name || 'Unknown Service',
+      description: service.description ?? '',
+      duration: service.duration != null && String(service.duration).trim() && Number.isFinite(Number(service.duration))
+        ? Number(service.duration) : null,
+      price: Number(service.price) || 0,
+      count: Number(service.count) || 0,
+      image: service.image,
+    }));
+  }, [clinicId, clinicCode]);
+  const { data, loading, error, retry: fetchServices } = useReportSection(clinicId && clinicCode ? load : null);
+  const services = data ?? [];
 
   useEffect(() => {
-    if (currentClinic) {
-      setPage(1);
-      setServices([]);
-      fetchServices();
-    }
-    return () => { requestId.current += 1; };
-  }, [currentClinic]);
+    setPage(1);
+    setImageErrors({});
+  }, [clinicId]);
 
   const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(event.target.value);
@@ -141,9 +103,9 @@ const ServicesTable: React.FC = () => {
     }));
   };
 
+  const search = searchTerm.trim().toLowerCase();
   const filteredServices = services.filter(service =>
-    service.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    service.description.toLowerCase().includes(searchTerm.toLowerCase())
+    service.name.toLowerCase().includes(search) || service.description.toLowerCase().includes(search)
   );
 
   const totalPages = Math.max(1, Math.ceil(filteredServices.length / rowsPerPage));
@@ -157,13 +119,11 @@ const ServicesTable: React.FC = () => {
     page * rowsPerPage
   );
 
-  // Format price with thousands separator
-  const formatPrice = (price: number): string => {
-    return price.toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2
-    });
-  };
+  const currency = getCurrency(currentClinic);
+  const formatPrice = (price: number) => formatCurrencyAmount(price, currency, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 
   const cleanDescription = (description: string) => description
     .replace(/\uFFFD/g, '')
@@ -174,6 +134,14 @@ const ServicesTable: React.FC = () => {
   const averagePrice = services.length
     ? services.reduce((sum, service) => sum + Number(service.price || 0), 0) / services.length
     : 0;
+
+  const exportServices = () => {
+    if (!currentClinic || !filteredServices.length) return;
+    const workbook = buildCatalogWorkbook('Services', worksheetColumns, filteredServices.map(service => [
+      service.name, cleanDescription(service.description) || null, service.duration, service.price, service.count,
+    ]), currentClinic.name.trim(), currency);
+    writeFile(workbook, `services_${currentClinic.code}.xlsx`);
+  };
 
   return (
     <Box
@@ -192,7 +160,15 @@ const ServicesTable: React.FC = () => {
         subtitle="Compare demand, pricing, duration, and service catalogue quality."
         count={filteredServices.length}
         countLabel={searchTerm ? 'matches' : 'services'}
-        actions={
+        actions={<>
+          <Button
+            variant="outlined"
+            startIcon={<FileDownloadIcon />}
+            onClick={exportServices}
+            disabled={!filteredServices.length}
+          >
+            Export to Excel
+          </Button>
           <Button
             variant="outlined"
             startIcon={<RefreshIcon />}
@@ -202,7 +178,7 @@ const ServicesTable: React.FC = () => {
           >
             Refresh
           </Button>
-        }
+        </>}
       />
 
       <Box
@@ -216,7 +192,7 @@ const ServicesTable: React.FC = () => {
         {[
           { label: 'Services loaded', value: services.length.toLocaleString() },
           { label: 'Total usage', value: totalBookings.toLocaleString() },
-          { label: 'Average price', value: `${formatPrice(averagePrice)} MMK` },
+          { label: 'Average price', value: formatPrice(averagePrice) },
         ].map((metric) => (
           <Paper key={metric.label} sx={{ p: 2, bgcolor: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-sm)' }}>
             <Typography sx={{ color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 650 }}>{metric.label}</Typography>
@@ -232,6 +208,7 @@ const ServicesTable: React.FC = () => {
             value={searchTerm}
             onChange={handleSearchChange}
             fullWidth
+            inputProps={{ 'aria-label': 'Search services' }}
             InputProps={{
               startAdornment: <SearchIcon sx={{ mr: 1, color: 'var(--text-secondary)' }} />,
             }}
@@ -360,7 +337,7 @@ const ServicesTable: React.FC = () => {
                         }}
                       >
                         <Avatar
-                          src={!imageErrors[service.id || ''] ? service.image : undefined}
+                          src={imageErrors[service.id] ? undefined : service.image ?? undefined}
                           alt={service.name}
                           sx={{
                             mr: 2,
@@ -370,10 +347,10 @@ const ServicesTable: React.FC = () => {
                             fontSize: '1rem'
                           }}
                           imgProps={{
-                            onError: () => handleImageError(service.id || '')
+                            onError: () => handleImageError(service.id)
                           }}
                         >
-                          {(imageErrors[service.id || ''] || !service.image) && service.name?.charAt(0)?.toUpperCase()}
+                          {(imageErrors[service.id] || !service.image) && service.name.charAt(0).toUpperCase()}
                         </Avatar>
                         <Typography
                           variant="body1"
@@ -405,15 +382,15 @@ const ServicesTable: React.FC = () => {
                               lineHeight: 1.5,
                             }}
                           >
-                            {cleanDescription(service.description)}
+                            {cleanDescription(service.description) || 'No description available'}
                           </Typography>
                         </Tooltip>
                       </TableCell>
                       <TableCell sx={{ borderBottom: 'none', color: 'var(--text-primary)' }}>
-                        {service.duration === 'N/A' ? 'N/A' : `${service.duration} min`}
+                        {service.duration == null ? 'N/A' : `${service.duration} min`}
                       </TableCell>
                       <TableCell sx={{ borderBottom: 'none', color: 'var(--text-primary)' }}>
-                        {formatPrice(service.price)} MMK
+                        {formatPrice(service.price)}
                       </TableCell>
                       <TableCell sx={{ borderBottom: 'none', color: 'var(--text-primary)' }}>
                         {service.count}

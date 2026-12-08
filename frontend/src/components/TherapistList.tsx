@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
+  Alert,
   Box,
   Typography,
   Paper,
@@ -22,8 +23,7 @@ import {
   FormControl,
   Tooltip
 } from '@mui/material';
-import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import { Link as RouterLink } from 'react-router-dom';
 import SearchIcon from '@mui/icons-material/Search';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
@@ -32,43 +32,23 @@ import { LocalizationProvider, DatePicker } from '@mui/x-date-pickers';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { format } from 'date-fns';
 import DirectoryPageHeader from './DirectoryPageHeader';
-import {
-  buildTherapistAppointmentsQuery,
-  buildTherapistSummaryQuery,
-  getTherapistReportPeriod,
-  TherapistFilterType,
-} from '../utils/therapistReport';
+import { useTherapistAppointments, useTherapistCounts, useTherapistRoster } from '../hooks/useTherapistReports';
+import { buildTherapistRows, getTherapistReportPeriod, type TherapistFilterType, type TherapistRow } from '../utils/therapistReport';
 
-interface Therapist {
-  id: string;
-  name: string;
-  image: string;
-  bookingCount: number;
-}
-
-// Add a new interface for appointment data
-interface Appointment {
-  therapistName: string;
-  helperName: string;
-  service: string;
-  customer: string;
-  date: string;
-  bookingId: string;
-}
+const rowsPerPage = 10;
 
 const TherapistList: React.FC = () => {
-  const navigate = useNavigate();
   const { currentClinic } = useClinic();
-  const [therapists, setTherapists] = useState<Therapist[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const clinicId = currentClinic?.id;
+  const [refresh, setRefresh] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(1);
-  const [rowsPerPage] = useState(10);
-  const [orderBy, setOrderBy] = useState<keyof Therapist>('bookingCount');
+  const [appointmentPage, setAppointmentPage] = useState(1);
+  const [orderBy, setOrderBy] = useState<'name' | 'bookingCount'>('bookingCount');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
+  const [selection, setSelection] = useState<{ clinicId: string; name: string } | null>(null);
+  const selectedTherapist = selection && selection.clinicId === clinicId ? selection.name : null;
 
-  // Date filter states
   const [filterType, setFilterType] = useState<TherapistFilterType>('weekly');
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [startDate, setStartDate] = useState<Date | null>(
@@ -76,179 +56,24 @@ const TherapistList: React.FC = () => {
   );
   const [endDate, setEndDate] = useState<Date | null>(new Date());
 
-  // Appointment details state
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [appointmentsLoading, setAppointmentsLoading] = useState(false);
-  const [appointmentsError, setAppointmentsError] = useState('');
-  const [appointmentPage, setAppointmentPage] = useState(1);
-  const [appointmentsPerPage] = useState(10);
-
-  // Selected therapist for filtering
-  const [selectedTherapist, setSelectedTherapist] = useState<string | null>(null);
-
-  // Add state for CSV export loading
-  const [exportingTherapists, setExportingTherapists] = useState(false);
-  const [exportingAppointments, setExportingAppointments] = useState(false);
-
-  useEffect(() => {
-    if (currentClinic) {
-      fetchTherapists();
-    }
-  }, [currentClinic, filterType, selectedDate, startDate, endDate]);
+  const period = getTherapistReportPeriod({ filterType, selectedDate, customStartDate: startDate, customEndDate: endDate });
+  const days = period ? { fromDay: format(period.startDate, 'yyyy-MM-dd'), toDay: format(period.endDate, 'yyyy-MM-dd') } : {};
+  const roster = useTherapistRoster(refresh);
+  const counts = useTherapistCounts(days, refresh);
+  const appointmentReport = useTherapistAppointments({ ...days, name: selectedTherapist ?? undefined }, refresh);
+  const therapists = roster.data ? buildTherapistRows(roster.data, counts.data) : [];
+  const appointments = (appointmentReport.data ?? []).map(appointment => ({
+    ...appointment,
+    helperName: appointment.helperName || 'Unknown',
+    service: appointment.service || 'Unknown',
+    customer: appointment.customer || 'Unknown',
+  }));
 
   useEffect(() => {
-    if (currentClinic) {
-      fetchAppointments();
-    }
-  }, [currentClinic, filterType, selectedDate, startDate, endDate, selectedTherapist]);
-
-  const fetchTherapists = async () => {
-    try {
-      setLoading(true);
-      setError('');
-
-      console.log('Current Clinic:', currentClinic);
-      console.log('Current Clinic Code:', currentClinic?.code);
-
-      const period = getTherapistReportPeriod({
-        filterType,
-        selectedDate,
-        customStartDate: startDate,
-        customEndDate: endDate,
-      });
-      if (!period || !currentClinic) {
-        throw new Error('Invalid therapist report period or clinic.');
-      }
-
-      const query = buildTherapistSummaryQuery({
-        clinicCode: currentClinic.code,
-        period,
-      });
-
-      console.log('Executing query:', query);
-
-      const response = await axios.post(`${import.meta.env.VITE_API_URL}/query`,
-        { query },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`
-          },
-          timeout: 15000
-        }
-      );
-
-      if (!response.data.success) {
-        throw new Error(response.data.error || 'Failed to fetch employees');
-      }
-
-      const data = response.data.data;
-
-      // Map the response data to Therapist interface
-      const formattedTherapists = data.map((therapist: any, index: number) => ({
-        id: index.toString(),
-        name: therapist.name || 'Unknown',
-        image: therapist.image || '',
-        bookingCount: Number(therapist.bookingCount) || 0
-      }));
-
-      setTherapists(formattedTherapists);
-      setLoading(false);
-    } catch (err: any) {
-      console.error('Error fetching employees:', err);
-      let errorMessage = 'An error occurred while fetching employee data';
-
-      if (err.response) {
-        if (err.response.data && err.response.data.error) {
-          errorMessage = `Server error: ${err.response.data.error}`;
-        } else {
-          errorMessage = `Server error (${err.response.status}): Please check the SQL query syntax`;
-        }
-      } else if (err.request) {
-        errorMessage = 'No response from server. Please check your connection';
-      } else {
-        errorMessage = err.message || 'Unknown error occurred';
-      }
-
-      setError(errorMessage);
-      setLoading(false);
-    }
-  };
-
-  // Add fetchAppointments function
-  const fetchAppointments = async () => {
-    try {
-      setAppointmentsLoading(true);
-      setAppointmentsError('');
-
-      const period = getTherapistReportPeriod({
-        filterType,
-        selectedDate,
-        customStartDate: startDate,
-        customEndDate: endDate,
-      });
-      if (!period || !currentClinic) {
-        throw new Error('Invalid therapist report period or clinic.');
-      }
-
-      const query = buildTherapistAppointmentsQuery({
-        clinicCode: currentClinic.code,
-        period,
-        therapistName: selectedTherapist,
-      });
-
-      console.log('Executing appointments query:', query);
-
-      const response = await axios.post(`${import.meta.env.VITE_API_URL}/query`,
-        { query },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`
-          },
-          timeout: 15000
-        }
-      );
-
-      if (!response.data.success) {
-        throw new Error(response.data.error || 'Failed to fetch appointments');
-      }
-
-      const data = response.data.data;
-
-      // Map the response data to Appointment interface
-      const formattedAppointments = data.map((appointment: any) => ({
-        therapistName: appointment.therapistName || 'Unknown',
-        helperName: appointment.helperName || 'Unknown',
-        service: appointment.service || 'Unknown',
-        customer: appointment.customer || 'Unknown',
-        date: appointment.date || 'Unknown',
-        bookingId: appointment.bookingId || 'Unknown'
-      }));
-
-      setAppointments(formattedAppointments);
-      setAppointmentsLoading(false);
-      setAppointmentsError('');
-    } catch (err: any) {
-      console.error('Error fetching appointments:', err);
-      let errorMessage = 'An error occurred while fetching appointment data';
-
-      if (err.response) {
-        if (err.response.data && err.response.data.error) {
-          errorMessage = `Server error: ${err.response.data.error}`;
-        } else {
-          errorMessage = `Server error (${err.response.status}): Please check the SQL query syntax`;
-        }
-      } else if (err.request) {
-        errorMessage = 'No response from server. Please check your connection';
-      } else {
-        errorMessage = err.message || 'Unknown error occurred';
-      }
-
-      setAppointmentsError(errorMessage);
-      setAppointmentsLoading(false);
-    }
-  };
+    setSelection(null);
+    setPage(1);
+    setAppointmentPage(1);
+  }, [clinicId]);
 
   // Handler for date filter type change
   const handleFilterTypeChange = (event: SelectChangeEvent<TherapistFilterType>) => {
@@ -256,9 +81,6 @@ const TherapistList: React.FC = () => {
     setFilterType(newFilterType);
     setPage(1);
     setAppointmentPage(1);
-
-    // Reset data to ensure fetch happens with new filter
-    setTherapists([]);
 
     // Handle the case when switching to/from custom date range
     if (newFilterType === 'custom') {
@@ -293,97 +115,42 @@ const TherapistList: React.FC = () => {
     }
   };
 
-  const handleViewTherapist = (therapist: Therapist) => {
-    // Encode therapist name for URL and navigate to details page
-    const encodedName = encodeURIComponent(therapist.name);
-    navigate(`/therapists/${encodedName}`);
-  };
-
   const handleChangePage = (_event: unknown, newPage: number) => {
     setPage(newPage);
   };
 
-  // Function to handle sorting
-  const handleRequestSort = (property: keyof Therapist) => {
-    const isAsc = orderBy === property && order === 'asc';
-    setOrder(isAsc ? 'desc' : 'asc');
+  const handleRequestSort = (property: 'name' | 'bookingCount') => {
+    setOrder(orderBy === property && order === 'asc' ? 'desc' : 'asc');
     setOrderBy(property);
+    setPage(1);
   };
 
-  // Sort comparator function
-  const getComparator = <T extends Therapist>(
-    order: 'asc' | 'desc',
-    orderBy: keyof T
-  ): (a: T, b: T) => number => {
-    return order === 'desc'
-      ? (a, b) => descendingComparator(a, b, orderBy)
-      : (a, b) => -descendingComparator(a, b, orderBy);
+  const handleSelectTherapist = (therapist: TherapistRow) => {
+    setSelection(clinicId && selectedTherapist !== therapist.name ? { clinicId, name: therapist.name } : null);
+    setAppointmentPage(1);
   };
 
-  // Descending comparator function
-  const descendingComparator = <T extends Therapist>(
-    a: T,
-    b: T,
-    orderBy: keyof T
-  ): number => {
-    if (b[orderBy] < a[orderBy]) {
-      return -1;
-    }
-    if (b[orderBy] > a[orderBy]) {
-      return 1;
-    }
-    return 0;
-  };
+  const search = searchTerm.trim().toLowerCase();
+  const filteredTherapists = therapists.filter(therapist => therapist.name.toLowerCase().includes(search))
+    .sort((left, right) => {
+      const difference = orderBy === 'name'
+        ? left.name.localeCompare(right.name)
+        : (left.bookingCount ?? -1) - (right.bookingCount ?? -1);
+      return (order === 'asc' ? difference : -difference) || left.name.localeCompare(right.name);
+    });
+  const therapistPages = Math.max(1, Math.ceil(filteredTherapists.length / rowsPerPage));
+  const therapistPage = Math.min(page, therapistPages);
+  const paginatedTherapists = filteredTherapists.slice((therapistPage - 1) * rowsPerPage, therapistPage * rowsPerPage);
 
-  const filteredTherapists = therapists.filter(therapist =>
-    therapist.name.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredAppointments = appointments.filter(appointment =>
+    [appointment.therapistName, appointment.helperName, appointment.service, appointment.customer]
+      .some(value => value.toLowerCase().includes(search))
   );
-
-  // Sort the filtered therapists
-  const sortedTherapists = React.useMemo(
-    () => [...filteredTherapists].sort(getComparator(order, orderBy)),
-    [filteredTherapists, order, orderBy]
+  const appointmentPages = Math.max(1, Math.ceil(filteredAppointments.length / rowsPerPage));
+  const currentAppointmentPage = Math.min(appointmentPage, appointmentPages);
+  const paginatedAppointments = filteredAppointments.slice(
+    (currentAppointmentPage - 1) * rowsPerPage, currentAppointmentPage * rowsPerPage,
   );
-
-  // Calculate pagination
-  const startIndex = (page - 1) * rowsPerPage;
-  const endIndex = startIndex + rowsPerPage;
-  const paginatedTherapists = sortedTherapists.slice(startIndex, endIndex);
-
-  // Add a new function to handle selecting a therapist for filtering
-  const handleSelectTherapist = (therapist: Therapist) => {
-    if (selectedTherapist === therapist.name) {
-      // If already selected, clear the filter
-      setSelectedTherapist(null);
-      setAppointmentPage(1);
-    } else {
-      // Set the selected therapist
-      setSelectedTherapist(therapist.name);
-      // Reset appointment pagination when changing filter
-      setAppointmentPage(1);
-    }
-  };
-
-  // Filter appointments by search term and selected therapist
-  const filteredAppointments = appointments.filter(appointment => {
-    const matchesSearch =
-      appointment.therapistName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      appointment.helperName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      appointment.service.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      appointment.customer.toLowerCase().includes(searchTerm.toLowerCase());
-
-    // Apply therapist filter if one is selected
-    const matchesTherapist = selectedTherapist
-      ? appointment.therapistName === selectedTherapist
-      : true;
-
-    return matchesSearch && matchesTherapist;
-  });
-
-  // Calculate pagination for appointments
-  const startAppointmentIndex = (appointmentPage - 1) * appointmentsPerPage;
-  const endAppointmentIndex = startAppointmentIndex + appointmentsPerPage;
-  const paginatedAppointments = filteredAppointments.slice(startAppointmentIndex, endAppointmentIndex);
 
   // Function to convert data to CSV
   const convertToCSV = <T extends Record<string, any>>(data: T[], fields?: { [key: string]: string }): string => {
@@ -430,112 +197,18 @@ const TherapistList: React.FC = () => {
     document.body.removeChild(link);
   };
 
-  // Function to handle therapist export
-  const handleExportTherapists = async () => {
-    try {
-      setExportingTherapists(true);
-
-      // Use existing therapists data if available, or fetch all data if needed
-      let dataToExport = therapists;
-
-      // If we need to fetch a complete dataset (e.g., if the current data is filtered or incomplete)
-      if (currentClinic && therapists.length === 0) {
-        await fetchTherapists();
-        dataToExport = therapists;
-      }
-
-      // Define field mappings for better column names
-      const fields = {
-        name: 'Therapist Name',
-        bookingCount: 'Appointment Count'
-      };
-
-      const csvData = convertToCSV(dataToExport, fields);
-
-      // Generate filename with date
-      const date = format(new Date(), 'yyyy-MM-dd');
-      const clinicCode = currentClinic?.code || 'all';
-      const filename = `therapist_list_${clinicCode}_${date}.csv`;
-
-      downloadCSV(csvData, filename);
-    } catch (error) {
-      console.error('Error exporting therapists:', error);
-      // You could add error handling/notification here
-    } finally {
-      setExportingTherapists(false);
-    }
+  const handleExportTherapists = () => {
+    const csv = convertToCSV(therapists, { name: 'Therapist Name', bookingCount: 'Appointment Count' });
+    downloadCSV(csv, `therapist_list_${currentClinic?.code}_${format(new Date(), 'yyyy-MM-dd')}.csv`);
   };
 
-  // Function to handle appointment export
-  const handleExportAppointments = async () => {
-    try {
-      setExportingAppointments(true);
-
-      const period = getTherapistReportPeriod({
-        filterType,
-        selectedDate,
-        customStartDate: startDate,
-        customEndDate: endDate,
-      });
-      if (!period || !currentClinic) {
-        throw new Error('Invalid therapist report period or clinic.');
-      }
-
-      const query = buildTherapistAppointmentsQuery({
-        clinicCode: currentClinic.code,
-        period,
-        therapistName: selectedTherapist,
-      });
-
-      const response = await axios.post(`${import.meta.env.VITE_API_URL}/query`,
-        { query },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_OPENAI_API_KEY}`
-          },
-          timeout: 30000 // Increased timeout for larger dataset
-        }
-      );
-
-      if (!response.data.success) {
-        throw new Error(response.data.error || 'Failed to fetch appointments for export');
-      }
-
-      const exportData = response.data.data.map((appointment: any) => ({
-        therapistName: appointment.therapistName || 'Unknown',
-        helperName: appointment.helperName || 'Unknown',
-        service: appointment.service || 'Unknown',
-        customer: appointment.customer || 'Unknown',
-        date: appointment.date || 'Unknown',
-        bookingId: appointment.bookingId || 'Unknown'
-      }));
-
-      // Define field mappings for better column names
-      const fields = {
-        therapistName: 'Therapist Name',
-        helperName: 'Helper Name',
-        service: 'Service',
-        customer: 'Customer',
-        date: 'Date & Time',
-        bookingId: 'Booking ID'
-      };
-
-      const csvData = convertToCSV(exportData, fields);
-
-      // Generate filename with date
-      const date = format(new Date(), 'yyyy-MM-dd');
-      const clinicCode = currentClinic?.code || 'all';
-      const therapistSuffix = selectedTherapist ? `_therapist_${selectedTherapist.replace(/\s+/g, '_')}` : '';
-      const filename = `appointments_${clinicCode}${therapistSuffix}_${date}.csv`;
-
-      downloadCSV(csvData, filename);
-    } catch (error) {
-      console.error('Error exporting appointments:', error);
-      // You could add error handling/notification here
-    } finally {
-      setExportingAppointments(false);
-    }
+  const handleExportAppointments = () => {
+    const csv = convertToCSV(appointments, {
+      therapistName: 'Therapist Name', helperName: 'Helper Name', service: 'Service',
+      customer: 'Customer', date: 'Date & Time', bookingId: 'Booking ID',
+    });
+    const suffix = selectedTherapist ? `_therapist_${selectedTherapist.replace(/\s+/g, '_')}` : '';
+    downloadCSV(csv, `appointments_${currentClinic?.code}${suffix}_${format(new Date(), 'yyyy-MM-dd')}.csv`);
   };
 
   return (
@@ -549,17 +222,14 @@ const TherapistList: React.FC = () => {
       <DirectoryPageHeader
         title="Therapists"
         subtitle="Monitor therapist workload and inspect the appointments behind each total."
-        count={filteredTherapists.length}
+        count={roster.data ? filteredTherapists.length : undefined}
         countLabel={searchTerm ? 'matches' : 'therapists'}
         actions={
           <Button
             variant="outlined"
             startIcon={<RefreshIcon />}
-            onClick={() => {
-              fetchTherapists();
-              fetchAppointments();
-            }}
-            disabled={loading || appointmentsLoading}
+            onClick={() => setRefresh(value => value + 1)}
+            disabled={roster.loading || counts.loading || appointmentReport.loading || !clinicId}
             sx={{ color: 'var(--primary)', borderColor: 'var(--border)' }}
           >
             Refresh
@@ -583,7 +253,11 @@ const TherapistList: React.FC = () => {
             <TextField
               placeholder="Search therapists..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(event) => {
+                setSearchTerm(event.target.value);
+                setPage(1);
+                setAppointmentPage(1);
+              }}
               variant="outlined"
               size="small"
               InputProps={{
@@ -738,16 +412,16 @@ const TherapistList: React.FC = () => {
             Therapist Summary · {filteredTherapists.length.toLocaleString()}
           </Typography>
           <Typography variant="caption" sx={{ color: 'var(--text-secondary)' }}>
-            Appointment counts are service rows within the selected calendar period.
+            Appointment counts are for the selected dates. Therapists with no appointments show 0.
           </Typography>
         </Box>
         <Tooltip title="Export all therapists to CSV">
           <Button
             variant="outlined"
             size="small"
-            startIcon={exportingTherapists ? <CircularProgress size={20} sx={{ color: 'var(--text-primary)' }} /> : <FileDownloadIcon />}
+            startIcon={<FileDownloadIcon />}
             onClick={handleExportTherapists}
-            disabled={exportingTherapists || loading || error !== ''}
+            disabled={!therapists.length || !counts.data}
             sx={{
               color: 'var(--text-primary)',
               borderColor: 'var(--primary)',
@@ -757,10 +431,14 @@ const TherapistList: React.FC = () => {
               }
             }}
           >
-            {exportingTherapists ? 'Exporting...' : 'Export CSV'}
+            Export CSV
           </Button>
         </Tooltip>
       </Box>
+
+      {counts.loading && <Typography sx={{ mb: 1.5, color: 'var(--text-secondary)' }}>Loading appointment counts…</Typography>}
+      {counts.error && <Alert severity="error" sx={{ mb: 1.5 }}>{counts.error}</Alert>}
+      {!period && <Alert severity="info" sx={{ mb: 1.5 }}>Choose a valid date range to see appointment activity.</Alert>}
 
       <Paper
         className="rounded-lg overflow-hidden w-full mb-6"
@@ -773,20 +451,20 @@ const TherapistList: React.FC = () => {
           tableLayout: 'fixed'
         }}
       >
-        {loading ? (
+        {roster.loading ? (
           <Box className="flex justify-center items-center p-12" sx={{ bgcolor: 'var(--surface-secondary)' }}>
             <CircularProgress sx={{ color: 'var(--text-primary)' }} />
           </Box>
-        ) : error ? (
+        ) : roster.error ? (
           <Box className="p-6" sx={{ bgcolor: 'var(--surface-secondary)' }}>
             <Typography className="text-red-400 text-center">
-              {error}
+              {roster.error}
             </Typography>
           </Box>
         ) : (
           <>
-            <TableContainer sx={{ maxHeight: 'calc(100vh - 500px)' }}>
-              <Table stickyHeader>
+            <TableContainer>
+              <Table aria-label="Therapist summary">
                 <TableHead>
                   <TableRow sx={{ backgroundColor: 'var(--surface-secondary)' }}>
                     <TableCell
@@ -847,7 +525,7 @@ const TherapistList: React.FC = () => {
                 <TableBody>
                   {paginatedTherapists.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={4} align="center" sx={{ color: 'var(--text-primary)' }}>
+                      <TableCell colSpan={3} align="center" sx={{ color: 'var(--text-primary)' }}>
                         No therapists found
                       </TableCell>
                     </TableRow>
@@ -881,9 +559,20 @@ const TherapistList: React.FC = () => {
                             >
                               {therapist.name.charAt(0).toUpperCase()}
                             </Avatar>
-                            <Typography sx={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                            <Button
+                              variant="text"
+                              aria-pressed={selectedTherapist === therapist.name}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleSelectTherapist(therapist);
+                              }}
+                              sx={{ px: 0.5, color: 'var(--text-primary)', fontWeight: 650, textAlign: 'left' }}
+                            >
                               {therapist.name}
-                            </Typography>
+                            </Button>
+                            {therapist.status === 'INACTIVE' && (
+                              <Typography variant="caption" color="text.secondary">Inactive</Typography>
+                            )}
                           </Box>
                         </TableCell>
                         <TableCell
@@ -892,7 +581,7 @@ const TherapistList: React.FC = () => {
                             borderBottom: '1px solid var(--surface-secondary)'
                           }}
                         >
-                          {therapist.bookingCount.toLocaleString()}
+                          {therapist.bookingCount?.toLocaleString() ?? '—'}
                         </TableCell>
                         <TableCell
                           align="right"
@@ -901,17 +590,17 @@ const TherapistList: React.FC = () => {
                           }}
                         >
                           <Button
-                            variant="contained"
+                            component={RouterLink}
+                            to={`/therapists/${encodeURIComponent(therapist.name)}`}
+                            variant="outlined"
                             size="small"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleViewTherapist(therapist);
-                            }}
+                            aria-label={`View details for ${therapist.name}`}
+                            onClick={(event) => event.stopPropagation()}
                             sx={{
-                              bgcolor: 'var(--background)',
-                              '&:hover': {
-                                bgcolor: 'var(--surface-secondary)'
-                              }
+                              color: 'var(--primary)',
+                              borderColor: 'var(--primary)',
+                              whiteSpace: 'nowrap',
+                              '&:hover': { borderColor: 'var(--primary)', bgcolor: 'var(--primary-soft)' },
                             }}
                           >
                             View Details
@@ -933,8 +622,8 @@ const TherapistList: React.FC = () => {
               }}
             >
               <Pagination
-                count={Math.ceil(filteredTherapists.length / rowsPerPage)}
-                page={page}
+                count={therapistPages}
+                page={therapistPage}
                 onChange={handleChangePage}
                 color="primary"
                 sx={{
@@ -964,7 +653,10 @@ const TherapistList: React.FC = () => {
               <Button
                 size="small"
                 variant="text"
-                onClick={() => setSelectedTherapist(null)}
+                onClick={() => {
+                  setSelection(null);
+                  setAppointmentPage(1);
+                }}
                 sx={{
                   ml: 2,
                   color: 'var(--text-secondary)',
@@ -980,9 +672,9 @@ const TherapistList: React.FC = () => {
           <Button
             variant="outlined"
             size="small"
-            startIcon={exportingAppointments ? <CircularProgress size={20} sx={{ color: 'var(--text-primary)' }} /> : <FileDownloadIcon />}
+            startIcon={<FileDownloadIcon />}
             onClick={handleExportAppointments}
-            disabled={exportingAppointments || appointmentsLoading || appointmentsError !== ''}
+            disabled={!appointments.length}
             sx={{
               color: 'var(--text-primary)',
               borderColor: 'var(--primary)',
@@ -992,7 +684,7 @@ const TherapistList: React.FC = () => {
               }
             }}
           >
-            {exportingAppointments ? 'Exporting...' : 'Export CSV'}
+            Export CSV
           </Button>
         </Tooltip>
       </Box>
@@ -1008,14 +700,14 @@ const TherapistList: React.FC = () => {
           tableLayout: 'fixed'
         }}
       >
-        {appointmentsLoading ? (
+        {appointmentReport.loading ? (
           <Box className="flex justify-center items-center p-12" sx={{ bgcolor: 'var(--surface-secondary)' }}>
             <CircularProgress sx={{ color: 'var(--text-primary)' }} />
           </Box>
-        ) : appointmentsError ? (
+        ) : appointmentReport.error ? (
           <Box className="p-6" sx={{ bgcolor: 'var(--surface-secondary)' }}>
             <Typography className="text-red-400 text-center">
-              {appointmentsError}
+              {appointmentReport.error}
             </Typography>
           </Box>
         ) : (
@@ -1148,8 +840,8 @@ const TherapistList: React.FC = () => {
               }}
             >
               <Pagination
-                count={Math.ceil(filteredAppointments.length / appointmentsPerPage)}
-                page={appointmentPage}
+                count={appointmentPages}
+                page={currentAppointmentPage}
                 onChange={(_event, newPage) => setAppointmentPage(newPage)}
                 color="primary"
                 sx={{

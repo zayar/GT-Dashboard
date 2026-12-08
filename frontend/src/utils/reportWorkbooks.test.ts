@@ -4,7 +4,7 @@ import type { AppointmentRecord } from '../api/apicoreReports';
 import { mapPaymentReportRecords } from '../api/apicoreSalesReports';
 import { labelBranchRows } from './reportBranches';
 import { filterPaymentsByMethod } from './paymentReport';
-import { buildAppointmentWorkbook, buildPaymentWorkbook } from './reportWorkbooks';
+import { buildAppointmentWorkbook, buildCatalogWorkbook, buildPaymentWorkbook } from './reportWorkbooks';
 
 function reopen(book: XLSX.WorkBook) {
   return XLSX.read(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer', cellNF: true });
@@ -19,6 +19,21 @@ const appointment: AppointmentRecord = {
 };
 
 describe('Excel report downloads', () => {
+  it('keeps catalogue numbers numeric and product identifiers as text across all exported rows', () => {
+    const columns = ['Product', 'Barcode', 'Price'].map(label => ({ label, width: 22 }));
+    const rows = Array.from({ length: 14 }, (_, index) => [
+      `ပစ္စည်း ${index + 1}`, `00000${index + 1}`, index ? 123.45 : 0,
+    ]);
+    const book = reopen(buildCatalogWorkbook('Products', columns, rows, 'Branch A', 'USD'));
+    const sheet = book.Sheets.Products;
+    expect(XLSX.utils.sheet_to_json(sheet, { header: 1 })).toEqual([
+      ['Product', 'Barcode', 'Price', 'Branch', 'Currency'],
+      ...rows.map(row => [...row, 'Branch A', 'USD']),
+    ]);
+    expect(sheet.B2).toMatchObject({ t: 's', v: '000001' });
+    expect(sheet.C2).toMatchObject({ t: 'n', v: 0 });
+  });
+
   it('round-trips phone numbers as text, including leading zeros, plus signs and long numbers', () => {
     const phones = ['095020584', '+959880543768', '95020584', '001234567890123456789', ''];
     const book = reopen(buildAppointmentWorkbook(phones.map(phone => ({ ...appointment, MemberPhoneNumber: phone }))));

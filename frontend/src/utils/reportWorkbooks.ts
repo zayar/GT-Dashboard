@@ -5,6 +5,23 @@ import { formatAppointmentDateTime } from './checkInOutReport';
 import { currencyTotals, type BranchRow } from './reportBranches';
 import { summarizeBranchPayments } from './paymentReport';
 
+export function buildCatalogWorkbook(
+  name: string,
+  columns: { label: string; width: number }[],
+  rows: (string | number | null)[][],
+  branch: string,
+  currency: string,
+) {
+  const sheet = XLSX.utils.aoa_to_sheet([
+    [...columns.map(column => column.label), 'Branch', 'Currency'],
+    ...rows.map(row => [...row, branch, currency]),
+  ]);
+  sheet['!cols'] = [...columns.map(column => ({ wch: column.width })), { wch: 28 }, { wch: 12 }];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, name);
+  return workbook;
+}
+
 export function buildAppointmentWorkbook(records: (AppointmentRecord & { Branch?: string })[]) {
   const sheet = XLSX.utils.aoa_to_sheet([
     ['From (Myanmar Time)', 'To (Myanmar Time)', 'Service', 'Member', 'Phone', 'Practitioner', 'Status', 'Helper', 'Note', 'Branch'],
