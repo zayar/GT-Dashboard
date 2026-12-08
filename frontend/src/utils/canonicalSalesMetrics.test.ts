@@ -23,6 +23,7 @@ const sale = (invoice: string, amount: number): SalesDetailRecord => ({
   PaymentStatus: 'PAID',
   PaymentMethod: 'CASH',
   PaymentType: 'CASH',
+  SplitPayment: null,
   PaymentAmount: amount,
   Note: null,
   PaymentNote: null,

@@ -23,6 +23,7 @@ export interface SalesDetailRecord {
   PaymentStatus: string;
   PaymentMethod: string;
   PaymentType: string | null;
+  SplitPayment: 'SPLIT' | null;
   PaymentAmount: number | null;
   Note: string | null;
   PaymentNote: string | null;
@@ -637,12 +638,19 @@ function reportablePayments(order: RawReportOrder, { includePassRedemptions = fa
   });
 }
 
-export function mapSalesDetailRecords(orders: RawReportOrder[]): SalesDetailRecord[] {
+export function mapSalesDetailRecords(
+  orders: RawReportOrder[],
+  { includePassRedemptions = false } = {},
+): SalesDetailRecord[] {
   return orders
-    .filter((order) => order.status !== 'CANCEL' && isCollectionMethod(order.payment_method))
+    .filter((order) => (
+      order.status !== 'CANCEL'
+      && (includePassRedemptions || isCollectionMethod(order.payment_method))
+    ))
     .flatMap((order) => {
+      const splitPayment = normalizePaymentMethod(order.payment_method) === 'SPLIT' ? 'SPLIT' : null;
       const items = order.order_items ?? [];
-      const payments = reportablePayments(order);
+      const payments = reportablePayments(order, { includePassRedemptions });
       const rowCount = Math.max(items.length, payments.length, 1);
       const duplicateCounts = new Map<string, number>();
 
@@ -676,6 +684,7 @@ export function mapSalesDetailRecords(orders: RawReportOrder[]): SalesDetailReco
           PaymentStatus: order.payment_status ?? '',
           PaymentMethod: method,
           PaymentType: method,
+          SplitPayment: splitPayment,
           PaymentAmount: payment ? parseNumber(payment.payment_amount) : null,
           Note: orderMerchantNote(order),
           PaymentNote: payment?.payment_note ?? null,
@@ -927,6 +936,7 @@ export async function fetchSalesDetailRecords(input: ReportDateInput & {
   accessToken: string;
   signal?: AbortSignal;
   includePractitioners?: boolean;
+  includePassRedemptions?: boolean;
 }) {
   const range = resolveReportDateRange(input);
   const orders = await fetchAllOrders({
@@ -940,7 +950,7 @@ export async function fetchSalesDetailRecords(input: ReportDateInput & {
     }),
   });
 
-  return mapSalesDetailRecords(orders);
+  return mapSalesDetailRecords(orders, { includePassRedemptions: input.includePassRedemptions });
 }
 
 export async function fetchPaymentReportRecords(input: ReportDateInput & {

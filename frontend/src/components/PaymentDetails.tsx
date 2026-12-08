@@ -65,6 +65,7 @@ const PaymentDetails: React.FC = () => {
     if (!accessToken) throw new Error('Your session has expired. Please sign in again.');
     const rows = await readBranchRows(reportBranches, signal, (clinic, requestSignal) => fetchSalesDetailRecords({
       clinicId: clinic.id, filterType, startDate, endDate, selectedDate, accessToken, signal: requestSignal, includePractitioners: true,
+      includePassRedemptions: true,
     }));
     return rows.sort((a, b) => b.Date.localeCompare(a.Date));
   }, [reportBranches, filterType, startDate, endDate, selectedDate, getAccessToken]);
@@ -254,6 +255,7 @@ const PaymentDetails: React.FC = () => {
       { wch: 12 },  // Payment Status
       { wch: 15 },  // Payment Method
       { wch: 15 },  // Payment Type
+      { wch: 16 },  // Split Payment
       { wch: 15 },  // Payment Amount
       { wch: 25 },  // Note
       { wch: 20 }   // Payment Note
@@ -826,8 +828,9 @@ const PaymentDetails: React.FC = () => {
           Discount: 'Discount',
           InvoiceNetTotal: 'Invoice Total',
           PaymentStatus: 'Payment Status',
-                    PaymentMethod: 'Payment Method',
+          PaymentMethod: 'Payment Method',
           PaymentType: 'Payment Type',
+          SplitPayment: 'Split Payment',
           PaymentAmount: 'Payment Amount',
           Note: 'Note',
           PaymentNote: 'Payment Note'

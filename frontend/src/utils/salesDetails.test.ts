@@ -26,11 +26,17 @@ const order = {
   ],
 };
 
+const passSplit = {
+  ...order,
+  payments: [order.payments[0], order.payments[1], { ...order.payments[2], payment_method: 'PASS' }],
+};
+
 describe('Sales Details table and Excel rows', () => {
   it('keeps discounts on each line and existing invoice totals only on the first row', () => {
     const rows = buildSalesDetailDisplayRows(mapSalesDetailRecords([order]), 'detailed');
 
     expect(rows.map(row => row.ItemDiscount)).toEqual([5000, 0, null]);
+    expect(rows.map(row => row.SubTotal)).toEqual([101500, null, null]);
     expect(rows.map(row => row.Discount)).toEqual([6500, null, null]);
     expect(rows.map(row => row.InvoiceNetTotal)).toEqual([95000, null, null]);
     expect(rows.map(row => row.MemberId)).toEqual(['', '', '']);
@@ -47,11 +53,53 @@ describe('Sales Details table and Excel rows', () => {
     expect(summary).toHaveLength(1);
     expect(summary[0].ItemDiscount).toBe(6000);
     expect(summary[0].Discount).toBe(6500);
+    expect(summary[0].SubTotal).toBe(101500);
     expect(buildSalesDetailExportRows(summary)[0]['Item Discount']).toBe(6000);
   });
 
-  it('writes numeric item discounts and blank unassigned member IDs into the actual XLSX workbook', () => {
+  it('keeps a subtotal for each branch when branches use the same invoice number', () => {
     const records = mapSalesDetailRecords([order]);
+    const rows = buildSalesDetailDisplayRows([
+      ...records.map(row => ({ ...row, BranchId: 'main' })),
+      ...records.map(row => ({ ...row, BranchId: 'yangon', SubTotal: 0 })),
+    ], 'detailed');
+
+    expect(rows.map(row => row.SubTotal)).toEqual([101500, null, null, 0, null, null]);
+    expect(buildSalesDetailExportRows(rows).map(row => row['Sub Total'])).toEqual([101500, '', '', 0, '', '']);
+  });
+
+  it('keeps the split marker in summary and when filtered to one payment method', () => {
+    const records = mapSalesDetailRecords([passSplit], { includePassRedemptions: true });
+    expect(buildSalesDetailDisplayRows(records, 'summary')).toMatchObject([{
+      SplitPayment: 'SPLIT',
+      InvoiceNetTotal: 95000,
+    }]);
+
+    const passOnlyRows = records.filter(row => row.PaymentMethod === 'PASS');
+    expect(buildSalesDetailDisplayRows(passOnlyRows, 'detailed')).toMatchObject([{
+      PaymentMethod: 'PASS',
+      SubTotal: 101500,
+    }]);
+    expect(buildSalesDetailExportRows(buildSalesDetailDisplayRows(passOnlyRows, 'summary'))).toMatchObject([{
+      'Payment Method': 'PASS',
+      'Payment Amount': 5000,
+      'Split Payment': 'SPLIT',
+      'Invoice Total': 95000,
+    }]);
+  });
+
+  it('writes saved tenders, split markers, and numeric item discounts into the actual XLSX workbook', () => {
+    const passInvoice = {
+      ...order,
+      order_id: 'SO-PASS',
+      payment_method: 'PASS',
+      total: 130000,
+      net_total: 130000,
+      discount: 0,
+      payments: [{ ...passSplit.payments[2], payment_amount: 130000 }],
+      order_items: [],
+    };
+    const records = mapSalesDetailRecords([passSplit, passInvoice], { includePassRedemptions: true });
     const rows = buildSalesDetailExportRows(buildSalesDetailDisplayRows(records, 'detailed'));
     const sheet = XLSX.utils.json_to_sheet(rows);
     const book = XLSX.utils.book_new();
@@ -59,10 +107,16 @@ describe('Sales Details table and Excel rows', () => {
     const parsed = XLSX.read(XLSX.write(book, { bookType: 'xlsx', type: 'buffer' }), { type: 'buffer' });
     const exported = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsed.Sheets['Payment Details'], { defval: '' });
 
-    expect(exported.map(row => row['Member ID'])).toEqual(['', '', '']);
-    expect(exported.map(row => row['Item Discount'])).toEqual([5000, 0, '']);
-    expect(exported.map(row => row['Discount'])).toEqual([6500, '', '']);
-    expect(exported.map(row => row['Invoice Total'])).toEqual([95000, '', '']);
+    expect(exported.map(row => row['Member ID'])).toEqual(['', '', '', '']);
+    expect(exported.map(row => row['Item Discount'])).toEqual([5000, 0, '', '']);
+    expect(exported.map(row => row['Sub Total'])).toEqual([101500, '', '', 130000]);
+    expect(exported.map(row => row['Discount'])).toEqual([6500, '', '', '']);
+    expect(exported.map(row => [row['Payment Type'], row['Split Payment'], row['Payment Amount'], row['Invoice Total']])).toEqual([
+      ['CASH', 'SPLIT', 50000, 95000],
+      ['KPAY', 'SPLIT', 40000, ''],
+      ['PASS', 'SPLIT', 5000, ''],
+      ['PASS', '', 130000, 130000],
+    ]);
     const column = Object.keys(rows[0]).indexOf('Item Discount');
     expect(parsed.Sheets['Payment Details'][XLSX.utils.encode_cell({ r: 2, c: column })].t).toBe('n');
   });

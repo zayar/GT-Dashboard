@@ -159,6 +159,7 @@ describe('APICORE sales and payment reports', () => {
       PractitionerName: '',
       ServiceName: 'Facial',
       PaymentMethod: 'KPAY',
+      SplitPayment: 'SPLIT',
       PaymentAmount: 120000,
       Note: 'Birthday Gift Voucher',
       InvoiceNetTotal: 200000,
@@ -166,6 +167,7 @@ describe('APICORE sales and payment reports', () => {
     expect(rows[1]).toMatchObject({
       ServiceName: 'Facial #2',
       PaymentMethod: 'CASH',
+      SplitPayment: 'SPLIT',
       PaymentAmount: 80000,
       Note: 'Birthday Gift Voucher',
     });
@@ -396,6 +398,69 @@ describe('APICORE sales and payment reports', () => {
     expect(mapSalesDetailRecords([passOrder])).toEqual([]);
     expect(mapSalesDetailRecords([splitOrder]).filter(row => row.PaymentAmount !== null)
       .map(row => row.PaymentMethod)).toEqual(['CASH']);
+  });
+
+  it('shows saved PASS tenders in Sales Details, including the PASS portion of a split invoice', () => {
+    const passPayment = {
+      ...order.payments[0],
+      id: 'pass-payment',
+      payment_method: ' pass ',
+      payment_amount: '130000',
+      is_increasement: true,
+    };
+    const passOrder = {
+      ...order,
+      order_id: 'SO-PASS',
+      order_items: [order.order_items[0]],
+      payment_method: 'PASS',
+      total: '130000',
+      net_total: '130000',
+      payments: [
+        passPayment,
+        passPayment,
+        { ...passPayment, id: 'reversal', is_increasement: false },
+        { ...passPayment, id: 'zero', payment_amount: '0' },
+      ],
+    };
+    const mixedTenders = {
+      ...order,
+      order_id: 'SO-CASH-PASS',
+      order_items: [order.order_items[0]],
+      total: '36000',
+      net_total: '36000',
+      payments: [
+        { ...order.payments[1], payment_amount: '6000' },
+        { ...passPayment, payment_amount: '30000' },
+      ],
+    };
+
+    const rows = mapSalesDetailRecords([
+      passOrder,
+      mixedTenders,
+      { ...passOrder, order_id: 'SO-LEGACY-PASS', payments: [] },
+      { ...passOrder, order_id: 'SO-CANCELLED-PASS', status: 'CANCEL' },
+    ], { includePassRedemptions: true });
+
+    expect(rows.map(row => [row.InvoiceNumber, row.PaymentType, row.SplitPayment, row.PaymentAmount])).toEqual([
+      ['SO-PASS', 'PASS', null, 130000],
+      ['SO-CASH-PASS', 'CASH', 'SPLIT', 6000],
+      ['SO-CASH-PASS', 'PASS', 'SPLIT', 30000],
+      ['SO-LEGACY-PASS', 'PASS', null, null],
+    ]);
+  });
+
+  it('keeps split payment blank for multiple collections on an ordinary invoice', () => {
+    const rows = mapSalesDetailRecords([{
+      ...order,
+      payment_method: 'KPAY',
+      payment_status: 'PARTIAL_PAID',
+      payments: [order.payments[0], { ...order.payments[1], payment_date: '2026-07-26T04:00:00.000Z' }],
+    }], { includePassRedemptions: true });
+
+    expect(rows.map(row => [row.PaymentMethod, row.PaymentAmount, row.SplitPayment])).toEqual([
+      ['KPAY', 120000, null],
+      ['CASH', 80000, null],
+    ]);
   });
 
   it('reconciles gross sales separately from cash received across payment statuses', () => {

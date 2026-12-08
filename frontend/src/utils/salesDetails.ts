@@ -87,7 +87,7 @@ export function buildSalesDetailDisplayRows(
       ItemPrice: record.ItemPrice,
       ItemDiscount: record.ItemDiscount,
       ItemTotal: record.ItemTotal,
-      SubTotal: record.SubTotal,
+      SubTotal: isFirstInvoiceRow ? record.SubTotal : null,
       Total: isFirstInvoiceRow ? record.Total : null, // Show only on first row of invoice
       Discount: isFirstInvoiceRow ? record.Discount : null, // Show only on first row of invoice
       NetTotal: isFirstInvoiceRow ? record.NetTotal : null, // Show only on first row of invoice
@@ -98,6 +98,7 @@ export function buildSalesDetailDisplayRows(
       PaymentStatus: record.PaymentStatus, // Show payment details only when there's a payment for this item
       PaymentMethod: record.PaymentMethod,
       PaymentType: record.PaymentType,
+      SplitPayment: record.SplitPayment,
       PaymentAmount: record.PaymentAmount,
       Note: isFirstInvoiceRow ? record.Note : null,
       PaymentNote: record.PaymentNote,
@@ -139,7 +140,7 @@ export function buildSalesDetailExportRows(records: SalesDetailDisplayRecord[]) 
       'Item Price': record.ItemPrice || '',
       'Item Discount': record.ItemDiscount ?? '',
       'Item Total': record.ItemTotal || '',
-      'Sub Total': record.SubTotal || '',
+      'Sub Total': record.SubTotal ?? '',
       'Total': record.Total || '',
       'Discount': record.Discount || '',
       'Net Total': record.NetTotal || '',
@@ -150,6 +151,7 @@ export function buildSalesDetailExportRows(records: SalesDetailDisplayRecord[]) 
       'Payment Status': record.PaymentStatus || '',
       'Payment Method': record.PaymentMethod || '',
       'Payment Type': record.PaymentType || '',
+      'Split Payment': record.SplitPayment ?? '',
       'Payment Amount': record.PaymentAmount || '',
       'Note': record.Note || '',
       'Payment Note': record.PaymentNote || '',

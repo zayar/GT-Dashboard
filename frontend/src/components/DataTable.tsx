@@ -62,6 +62,7 @@ const COLUMN_WIDTHS: { [key: string]: string } = {
   PaymentStatus: '100px',
   PaymentMethod: '110px',
   PaymentType: '100px',
+  SplitPayment: '130px',
   PaymentAmount: '110px',
   Note: '300px',
   PaymentNote: '240px'
