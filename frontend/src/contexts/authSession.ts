@@ -11,6 +11,8 @@ export interface ApiClinic {
   pass?: string | null;
 }
 
+export const STORED_CLINICS_KEY = '_clinics_';
+
 export function normalizeClinicClaims(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
@@ -28,6 +30,30 @@ export function normalizeClinicClaims(value: unknown): string[] {
 
     return [];
   });
+}
+
+/**
+ * Resolve authorized clinic IDs from Firebase token claims, falling back to
+ * the `_clinics_` list cached from the `gauth2` login response.
+ */
+export function resolveAuthorizedClinicIds(
+  claimsClinics: unknown,
+  storedClinicsRaw: string | null | undefined,
+): string[] {
+  const fromClaims = normalizeClinicClaims(claimsClinics);
+  if (fromClaims.length > 0) {
+    return fromClaims;
+  }
+
+  if (!storedClinicsRaw) {
+    return [];
+  }
+
+  try {
+    return normalizeClinicClaims(JSON.parse(storedClinicsRaw));
+  } catch {
+    return [];
+  }
 }
 
 function parsePass(value: string | null | undefined) {

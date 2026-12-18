@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { mapAuthorizedClinics, normalizeClinicClaims } from './authSession';
+import {
+  mapAuthorizedClinics,
+  normalizeClinicClaims,
+  resolveAuthorizedClinicIds,
+} from './authSession';
 
 describe('normalizeClinicClaims', () => {
   it('accepts the string and object claim formats used by GreatTime tokens', () => {
@@ -7,6 +11,30 @@ describe('normalizeClinicClaims', () => {
       'clinic-1',
       'clinic-2',
     ]);
+  });
+});
+
+describe('resolveAuthorizedClinicIds', () => {
+  it('prefers Firebase token clinic claims when present', () => {
+    expect(
+      resolveAuthorizedClinicIds(
+        ['claim-clinic-1'],
+        JSON.stringify([{ id: 'stored-clinic-1', name: 'Stored' }]),
+      ),
+    ).toEqual(['claim-clinic-1']);
+  });
+
+  it('falls back to stored gauth2 clinics when token claims are empty', () => {
+    expect(
+      resolveAuthorizedClinicIds(
+        undefined,
+        JSON.stringify([{ id: 'stored-clinic-1', name: 'Stored 1' }, { id: 'stored-clinic-2' }]),
+      ),
+    ).toEqual(['stored-clinic-1', 'stored-clinic-2']);
+  });
+
+  it('returns an empty list when stored clinics JSON is invalid', () => {
+    expect(resolveAuthorizedClinicIds([], '{not-json')).toEqual([]);
   });
 });
 

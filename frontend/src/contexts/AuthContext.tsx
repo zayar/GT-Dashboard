@@ -17,7 +17,8 @@ import { auth } from '../config/firebase';
 import type { Clinic } from './ClinicContext';
 import {
   mapAuthorizedClinics,
-  normalizeClinicClaims,
+  resolveAuthorizedClinicIds,
+  STORED_CLINICS_KEY,
   type ApiClinic,
 } from './authSession';
 
@@ -59,6 +60,10 @@ const GOOGLE_AUTH_MUTATION = `
   mutation Gauth2($token: String!) {
     gauth2(token: $token) {
       token
+      clinics {
+        id
+        name
+      }
     }
   }
 `;
@@ -84,6 +89,7 @@ function clearStoredSession() {
   localStorage.removeItem('currentUser');
   localStorage.removeItem('selectedClinicId');
   localStorage.removeItem('availableClinics');
+  localStorage.removeItem(STORED_CLINICS_KEY);
 }
 
 async function postApicore<T>(
@@ -131,7 +137,10 @@ function normalizeRoles(value: unknown) {
 
 async function buildSession(firebaseUser: FirebaseUser): Promise<SessionUser> {
   const tokenResult = await firebaseUser.getIdTokenResult();
-  const clinicIds = normalizeClinicClaims(tokenResult.claims.clinics);
+  const clinicIds = resolveAuthorizedClinicIds(
+    tokenResult.claims.clinics,
+    localStorage.getItem(STORED_CLINICS_KEY),
+  );
   const staffId = [tokenResult.claims.id, tokenResult.claims.userId, firebaseUser.uid]
     .find((value): value is string => typeof value === 'string' && Boolean(value));
 
@@ -243,7 +252,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     authOperationInProgress.current = true;
 
     try {
-      const data = await postApicore<{ gauth2?: { token?: string | null } | null }>(
+      const data = await postApicore<{
+        gauth2?: {
+          token?: string | null;
+          clinics?: Array<{ id: string; name?: string | null }> | null;
+        } | null;
+      }>(
         GOOGLE_AUTH_MUTATION,
         { token: googleCredential },
       );
@@ -251,6 +265,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
       if (!customToken) {
         throw new Error('This Google email is not approved for GreatTime BI access.');
+      }
+
+      if (Array.isArray(data.gauth2?.clinics)) {
+        localStorage.setItem(STORED_CLINICS_KEY, JSON.stringify(data.gauth2.clinics));
+      } else {
+        localStorage.removeItem(STORED_CLINICS_KEY);
       }
 
       const credential = await signInWithCustomToken(auth, customToken);
